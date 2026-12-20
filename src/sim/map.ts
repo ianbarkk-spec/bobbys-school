@@ -29,7 +29,7 @@ export interface Wall extends Rect { y0: number; y1: number }
 export type PropKind =
   | 'desk' | 'chair' | 'teacherDesk' | 'closet' | 'cabinet' | 'lockers' | 'shelf' | 'table' | 'bench' | 'labBench'
   | 'bleacher' | 'tank' | 'crate' | 'partition' | 'toilet' | 'sink' | 'counter' | 'bed' | 'piano' | 'pcDesk'
-  | 'rubble' | 'vent' | 'hole' | 'couch' | 'hoop' | 'board' | 'cart';
+  | 'rubble' | 'vent' | 'hole' | 'couch' | 'hoop' | 'board' | 'cart' | 'ladder' | 'bin' | 'curtain' | 'vending';
 
 export interface Prop extends Rect {
   kind: PropKind; x: number; z: number; y: number; rot: number; // rot = quarter turns; front faces +z at rot 0
@@ -41,7 +41,10 @@ export interface Prop extends Rect {
   n: number;            // variant / count (e.g. hideable locker index)
 }
 
-export type SpotKind = 'locker' | 'closet' | 'cabinet' | 'desk' | 'stall' | 'vent' | 'hole' | 'rubble';
+export type SpotKind = 'locker' | 'closet' | 'cabinet' | 'desk' | 'stall' | 'vent' | 'hole' | 'rubble'
+  | 'ceiling' | 'bin' | 'piano' | 'curtain' | 'furnace' | 'vending';
+/** Spots Bobby cannot smash open: they are part of the building. */
+export const STURDY: SpotKind[] = ['vent', 'hole', 'rubble', 'ceiling', 'furnace'];
 
 export interface HideSpot {
   id: number; kind: SpotKind; room: number;
@@ -49,6 +52,8 @@ export interface HideSpot {
   ax: number; az: number;            // where you stand to get in (and where Bobby stands to open it)
   yaw: number;                       // peek direction (from the spot towards the access point)
   camH: number;                      // eye height while hidden
+  pitch: number;                     // resting look angle while hidden (negative looks down)
+  sturdy: boolean;                   // cannot be smashed
 }
 
 export interface Fixture { x: number; z: number; y: number; room: number; stage: number; color: number }
@@ -56,6 +61,8 @@ export interface Fixture { x: number; z: number; y: number; room: number; stage:
 export interface SchoolMap {
   rooms: Room[]; gaps: Gap[]; walls: Wall[]; props: Prop[]; spots: HideSpot[];
   fixtures: Fixture[]; fusePlaces: { x: number; z: number; y: number; room: number }[];
+  itemPlaces: { x: number; z: number; y: number; room: number }[];
+  notePlaces: { x: number; z: number; y: number; room: number }[];
   playerStarts: { x: number; z: number; yaw: number }[];
   bobbyStarts: { x: number; z: number }[];
   safeRooms: Room[]; exitRoom: Room; exitGap: Gap;
@@ -84,7 +91,8 @@ const SIZE: Record<PropKind, [number, number, number, boolean, boolean]> = {
   rubble: [2.2, 1.8, 1.2, true, false], vent: [0.9, 0.12, 0.6, false, false],
   hole: [1.2, 0.12, 1.1, false, false], couch: [2.0, 0.9, 0.8, true, false],
   hoop: [1.8, 0.6, 3.0, false, false], board: [3.6, 0.1, 1.2, false, false],
-  cart: [1.2, 0.8, 1.0, true, false],
+  cart: [1.2, 0.8, 1.0, true, false], ladder: [0.6, 0.3, 3.1, false, false], bin: [1.3, 0.9, 1.15, true, false],
+  curtain: [3.2, 0.35, 2.8, false, true], vending: [1.0, 0.8, 1.95, true, true],
 };
 
 export function floorY(map: SchoolMap, x: number, z: number): number {
@@ -212,7 +220,7 @@ export function buildMap(): SchoolMap {
       kind, x, z, y: roomFloorY(r, x, z), rot, w, d, h: o.h ?? h, solid, tall, tilt: false, room: r.id, n: 0,
       ...o, x0: x - fw / 2, x1: x + fw / 2, z0: z - fd / 2, z1: z + fd / 2,
     };
-    const flat = kind === 'vent' || kind === 'hole' || kind === 'board' || kind === 'hoop';
+    const flat = kind === 'vent' || kind === 'hole' || kind === 'board' || kind === 'hoop' || kind === 'ladder' || kind === 'curtain';
     if (!flat) {
       if (p.x0 < r.x0 + 0.1 || p.x1 > r.x1 - 0.1 || p.z0 < r.z0 + 0.1 || p.z1 > r.z1 - 0.1) return null;
       for (const k of keepClear) if (rectsOverlap(p, k)) return null;
@@ -237,7 +245,7 @@ export function buildMap(): SchoolMap {
     return { x: p.x + s[0] * (half + m), z: p.z + s[1] * (half + m) };
   };
   const spot = (kind: SpotKind, r: Room, x: number, z: number, ax: number, az: number, camH: number) => {
-    spots.push({ id: spots.length, kind, room: r.id, x, z, y: roomFloorY(r, x, z), ax, az, yaw: yawTo(ax - x, az - z), camH });
+    spots.push({ id: spots.length, kind, room: r.id, x, z, y: roomFloorY(r, x, z), ax, az, yaw: yawTo(ax - x, az - z), camH, pitch: kind === 'ceiling' ? -1.0 : 0, sturdy: STURDY.includes(kind) });
   };
   const spotAt = (kind: SpotKind, r: Room, p: Prop | null, camH: number, lateral = 0) => {
     if (!p) return;
@@ -381,6 +389,21 @@ export function buildMap(): SchoolMap {
   onWall(lobby, 'shelf', 3, lobby.z0 + 12);
   { const v = onWall(lobby, 'vent', 1, lobby.z0 + 13.5); if (v) spotAt('vent', lobby, v, 0.35); }
 
+  // ---- the more unusual places to hide ----
+  spotAt('piano', music, props.find(p => p.kind === 'piano') ?? null, 0.7);
+  spotAt('curtain', music, onWall(music, 'curtain', 2, music.x0 + 8), 1.5);
+  spotAt('curtain', gym, onWall(gym, 'curtain', 2, 9), 1.5);
+  spotAt('bin', cafe, put(cafe, 'bin', cafe.x1 - 2.2, cafe.z0 + 3.5, 3), 0.85);
+  spotAt('bin', cafe, put(cafe, 'bin', cafe.x0 + 1.8, cafe.z1 - 5, 1), 0.85);
+  spotAt('bin', kitchen, put(kitchen, 'bin', kitchen.x0 + 2, kitchen.z1 - 5.5, 1), 0.85);
+  spotAt('bin', art, put(art, 'bin', art.x1 - 6, art.z1 - 1.2, 2), 0.85);
+  spotAt('bin', gym, put(gym, 'bin', 14, 12.5, 0), 0.85);
+  spotAt('vending', lobby, onWall(lobby, 'vending', 1, lobby.z0 + 2.6), 1.45);
+  spotAt('vending', cafe, onWall(cafe, 'vending', 0, cafe.x0 + 4), 1.45);
+  spotAt('vending', hallE, onWall(hallE, 'vending', 1, hallE.z0 + 12), 1.45);
+  for (const [r, side, t] of [[library, 0, library.x0 + 22], [complab, 1, complab.z0 + 9], [c105, 2, c105.x0 + 9], [hallS, 2, 53], [lab, 3, lab.z0 + 13], [hallN, 0, 44]] as [Room, number, number][])
+    spotAt('ceiling', r, onWall(r, 'ladder', side, t), 2.85);
+
   // safe rooms (no hiding spots inside)
   onWall(nurse, 'bed', 0, nurse.x0 + 4, { d: 2 }); onWall(nurse, 'bed', 0, nurse.x0 + 7, { d: 2 });
   onWall(nurse, 'cabinet', 1, nurse.z0 + 4);
@@ -389,6 +412,7 @@ export function buildMap(): SchoolMap {
 
   // basement
   for (let i = 0; i < 3; i++) put(boiler, 'tank', boiler.x0 + 9 + i * 11, boiler.z0 + 5, 0);
+  for (const t of props.filter(p => p.kind === 'tank').slice(0, 2)) spotAt('furnace', boiler, t, 1.0);
   for (let i = 0; i < 7; i++) put(boiler, 'crate', boiler.x0 + rng.range(3, 39), boiler.z0 + rng.range(9.5, 14.5), 0, { tilt: rng.chance(0.3) });
   spotAt('rubble', boiler, put(boiler, 'rubble', boiler.x1 - 2, boiler.z0 + 1.6, 3), 0.6);
   { const v = onWall(boiler, 'vent', 2, boiler.x0 + 20); if (v) spotAt('vent', boiler, v, 0.35); }
@@ -440,9 +464,36 @@ export function buildMap(): SchoolMap {
     }
   }
 
+  // ---------- places an item can appear (two per ordinary room, one per hall) ----------
+  const freePoint = (r: Room, taken: { x: number; z: number }[]) => {
+    for (let tries = 0; tries < 300; tries++) {
+      const x = rng.range(r.x0 + 1.2, r.x1 - 1.2), z = rng.range(r.z0 + 1.2, r.z1 - 1.2);
+      const c = { x0: x - 0.6, x1: x + 0.6, z0: z - 0.6, z1: z + 0.6 };
+      if (props.some(p => p.room === r.id && rectsOverlap(p, c, 0.3))) continue;
+      if (keepClear.some(k => rectsOverlap(k, c))) continue;
+      if (taken.some(t => Math.hypot(t.x - x, t.z - z) < 3)) continue;
+      return { x, z, y: roomFloorY(r, x, z), room: r.id };
+    }
+    return null;
+  };
+  const itemPlaces: SchoolMap['itemPlaces'] = [];
+  for (const r of rooms) {
+    if (r.safe || r.kind === 'exit' || r.kind === 'stair') continue;
+    for (let k = 0; k < (r.kind === 'hall' || r.kind === 'tunnel' ? 1 : 2); k++) {
+      const pt = freePoint(r, (fusePlaces as { x: number; z: number }[]).concat(itemPlaces));
+      if (pt) itemPlaces.push(pt);
+    }
+  }
+  // ---------- where the six story notes lie ----------
+  const notePlaces: SchoolMap['notePlaces'] = [];
+  for (const r of [principal, library, gym, lab, kitchen, boiler]) {
+    const pt = freePoint(r, (fusePlaces as { x: number; z: number }[]).concat(itemPlaces, notePlaces));
+    if (pt) notePlaces.push(pt);
+  }
+
   return {
-    rooms, gaps, walls, props, spots, fixtures, fusePlaces,
-    playerStarts: [{ x: 34.5, z: 56, yaw: 0 }, { x: 37.5, z: 56, yaw: 0 }],
+    rooms, gaps, walls, props, spots, fixtures, fusePlaces, itemPlaces, notePlaces,
+    playerStarts: [{ x: 34.5, z: 56, yaw: 0 }, { x: 37.5, z: 56, yaw: 0 }, { x: 36, z: 58.5, yaw: 0 }],
     bobbyStarts: [{ x: 61, z: -11 }, { x: 8, z: 9 }, { x: 90, z: 11 }],
     safeRooms: rooms.filter(r => r.safe), exitRoom, exitGap,
     bounds: { x0: -1, z0: -23, x1: 113, z1: 72 },

@@ -8,6 +8,10 @@ const map = getMap();
 const DT = 0.05;
 const room = (name: string) => map.rooms.find(r => r.name === name)!;
 const hallLocker = map.spots.find(s => s.kind === 'locker' && map.rooms[s.room].name === 'North Hall')!;
+/** A point d metres out in front of a hiding spot. */
+const front = (sp: typeof hallLocker, d: number) => { const l = dist(sp.ax, sp.az, sp.x, sp.z); return { x: sp.ax + (sp.ax - sp.x) / l * d, z: sp.az + (sp.az - sp.z) / l * d }; };
+const openSpot = (kind: string) => { const probe = new Sim('solo', 1); return map.spots.find(s => s.kind === kind && s.y === 0 && probe.navB.isWalkable(front(s, 3).x, front(s, 3).z) && probe.losClear(front(s, 3).x, front(s, 3).z, s.ax, s.az))!; };
+const vent = openSpot('vent');
 
 function run(sim: Sim, secs: number, each?: () => void): Ev[] {
   const evs: Ev[] = [];
@@ -118,12 +122,14 @@ describe('the hiding-spot rule', () => {
   });
   it('never lets CPU Bobby open a spot he did not see used, even standing right beside it', () => {
     const sim = started();
-    const p = put(sim, 0, hallLocker.ax, hallLocker.az);
-    putBobby(sim, hallLocker.ax + 5, 18, hallLocker.ax + 20, 18);
-    sim.enterSpot(p, hallLocker.id);
-    // make noise at the locker so he comes over and searches the area
-    const evs = run(sim, 28, () => sim.noise(hallLocker.ax, hallLocker.az, 12, 0));
-    expect(dist(sim.state.bobby.x, sim.state.bobby.z, hallLocker.ax, hallLocker.az)).toBeLessThan(4);
+    const p = put(sim, 0, vent.ax, vent.az);
+    const f = front(vent, 3);
+    putBobby(sim, f.x, f.z, f.x + (f.x - vent.x), f.z + (f.z - vent.z));   // close by, back turned
+    sim.enterSpot(p, vent.id);
+    expect(sim.state.spots[vent.id].seen).toBe(false);
+    // make noise at the vent so he comes over and searches the area
+    const evs = run(sim, 28, () => sim.noise(vent.ax, vent.az, 12, 0));
+    expect(dist(sim.state.bobby.x, sim.state.bobby.z, vent.ax, vent.az)).toBeLessThan(5);
     expect(evs.some(e => e.e === 'open')).toBe(false);
     expect(evs.some(e => e.e === 'hit')).toBe(false);
     expect(p.lives).toBe(3);
@@ -131,14 +137,18 @@ describe('the hiding-spot rule', () => {
   });
   it('applies the same rule to a human Bobby', () => {
     const sim = started('versus', 3, { humanBobby: true });
-    const p = put(sim, 0, hallLocker.ax, hallLocker.az);
-    const b = putBobby(sim, hallLocker.ax + 5, 18, hallLocker.ax + 20, 18);   // back turned
-    sim.enterSpot(p, hallLocker.id);
-    b.x = hallLocker.ax; b.z = hallLocker.az;
+    const p = put(sim, 0, vent.ax, vent.az);
+    const f = front(vent, 3);
+    const b0 = putBobby(sim, f.x, f.z, f.x + (f.x - vent.x), f.z + (f.z - vent.z));   // back turned
+    sim.enterSpot(p, vent.id);
+    b0.x = vent.ax; b0.z = vent.az;
     sim.bobbyAct('use');
-    let evs = run(sim, 3);
-    expect(evs.some(e => e.e === 'deny')).toBe(true);
-    expect(p.lives).toBe(3);
+    let evs = run(sim, 4);
+    expect(evs.some(e => e.e === 'deny')).toBe(true);          // a vent is part of the building: no opening, no smashing
+    expect(p.lives).toBe(3); expect(p.st).toBe('hiding');
+    sim.leaveSpot(p, false);
+    put(sim, 0, hallLocker.ax, hallLocker.az);
+    const b = sim.state.bobby;
     // now he watches the player go in
     sim.leaveSpot(p, false);
     putBobby(sim, hallLocker.ax + 5, 18, hallLocker.ax, hallLocker.az);
@@ -390,5 +400,165 @@ describe("Bobby's AI", () => {
     });
     expect(rooms.size).toBeGreaterThan(5);
     expect(moved).toBeGreaterThan(200);
+  });
+});
+
+describe('smashing', () => {
+  it('lets Bobby smash a flimsy spot he did not see used: slow, loud, and nobody loses a life', () => {
+    const sim = started('versus', 3, { humanBobby: true });
+    const p = put(sim, 0, hallLocker.ax, hallLocker.az);
+    const b = putBobby(sim, hallLocker.ax + 5, 18, hallLocker.ax + 20, 18);
+    sim.enterSpot(p, hallLocker.id);
+    expect(sim.state.spots[hallLocker.id].seen).toBe(false);
+    b.x = hallLocker.ax; b.z = hallLocker.az;
+    sim.bobbyAct('use');
+    let evs = run(sim, C.SMASH_WINDUP - 0.3);
+    expect(evs.some(e => e.e === 'smashWarn')).toBe(true);       // everyone is warned first
+    expect(p.st).toBe('hiding');                                   // still time to get out
+    evs = run(sim, 0.6);
+    expect(evs.some(e => e.e === 'smashed' && e.p === 0)).toBe(true);
+    expect(p.st).toBe('active');                                   // thrown out into the open
+    expect(p.lives).toBe(3);                                       // but not hurt
+    expect(sim.state.spots[hallLocker.id].broken).toBe(true);
+    sim.enterSpot(p, hallLocker.id);
+    expect(p.st).toBe('active');                                   // a smashed spot cannot be used again
+    // and he cannot smash again straight away
+    const other = map.spots.find(s => s.kind === 'closet')!;
+    b.x = other.ax; b.z = other.az; b.y = other.y;
+    run(sim, 2);
+    sim.bobbyAct('use');
+    expect(run(sim, 0.2).some(e => e.e === 'smashWarn')).toBe(false);
+  });
+  it('spares a player who gets out during the wind-up', () => {
+    const sim = started('versus', 3, { humanBobby: true });
+    const p = put(sim, 0, hallLocker.ax, hallLocker.az);
+    const b = putBobby(sim, hallLocker.ax + 5, 18, hallLocker.ax + 20, 18);
+    sim.enterSpot(p, hallLocker.id);
+    b.x = hallLocker.ax; b.z = hallLocker.az;
+    sim.bobbyAct('use');
+    run(sim, 1);
+    sim.interact(0);                                               // leave
+    expect(p.st).toBe('active');
+    const evs = run(sim, 2);
+    expect(evs.some(e => e.e === 'smashed' && e.p === -1)).toBe(true);
+    expect(p.lives).toBe(3);
+  });
+  it('never smashes vents, holes, rubble, ceilings or furnaces', () => {
+    for (const s of map.spots) expect(s.sturdy).toBe(['vent', 'hole', 'rubble', 'ceiling', 'furnace'].includes(s.kind));
+    const sim = started();
+    const st = sim.state.spots[vent.id];
+    sim.startAct('smash', vent.id);
+    run(sim, 5);
+    expect(st.broken).toBe(false);
+  });
+  it('lets CPU Bobby break through a closed door in a chase, and it stays open', () => {
+    const sim = started();
+    const g = map.gaps.find(q => q.door && q.line === 'z' && q.z === 16 && Math.abs(q.x - 28.5) < 0.1)!;   // classroom 101
+    expect(sim.state.doors[g.id]).toBe(false);
+    put(sim, 0, 28.5, 12);
+    putBobby(sim, 28.5, 18.6, 28.5, 12);
+    sim.brain!.alertTo(0);
+    const evs = run(sim, 4, () => { if (sim.state.players[0].lives === 3) put(sim, 0, 28.5, 12); });
+    expect(evs.some(e => e.e === 'doorBreak' && e.id === g.id)).toBe(true);
+    expect(sim.state.doorsBroken[g.id]).toBe(true);
+    sim.setDoor(g.id, false, 0);
+    expect(sim.state.doors[g.id]).toBe(true);
+  });
+});
+
+describe('items', () => {
+  const give = (sim: Sim, kind: any) => { sim.state.players[0].inv[kind as 'soda'] = 1; };
+  it('scatters items and lets a player carry at most 2 of each', () => {
+    const sim = started();
+    expect(sim.state.items.length).toBe(C.ITEMS);
+    expect(sim.state.items.filter(i => i.kind === 'bandage').length).toBe(1);
+    const p = sim.state.players[0];
+    const sodas = sim.state.items.filter(i => i.kind === 'soda');
+    for (const it of sodas) { const pl = map.itemPlaces[it.place]; put(sim, 0, pl.x, pl.z).y = pl.y; sim.step(DT); }
+    expect(p.inv.soda).toBe(C.MAX_CARRY);
+    expect(sodas.filter(i => i.taken).length).toBe(C.MAX_CARRY);
+  });
+  it('soda gives a burst of energy', () => {
+    const sim = started(); give(sim, 'soda');
+    sim.useItem(0, 'soda');
+    expect(sim.state.players[0].boost).toBe(C.BOOST);
+    expect(sim.state.players[0].inv.soda).toBe(0);
+    sim.useItem(0, 'soda');                                        // nothing left to use
+    expect(sim.drainEvents().filter(e => e.e === 'use').length).toBe(1);
+  });
+  it('bandage restores one life, never above 3', () => {
+    const sim = started(); give(sim, 'bandage');
+    const p = sim.state.players[0];
+    sim.useItem(0, 'bandage');
+    expect(p.inv.bandage).toBe(1);                                 // not wasted at full health
+    p.lives = 1; sim.useItem(0, 'bandage');
+    expect(p.lives).toBe(2); expect(p.inv.bandage).toBe(0);
+  });
+  it('camera flash stuns Bobby only when he is close and looking your way', () => {
+    const sim = started();
+    const p = put(sim, 0, 46, 18);
+    putBobby(sim, 40, 18, 20, 18);                                 // looking away
+    give(sim, 'flash'); sim.useItem(0, 'flash');
+    expect(sim.state.bobby.stun).toBe(0);
+    putBobby(sim, 40, 18, 46, 18);
+    give(sim, 'flash'); sim.useItem(0, 'flash');
+    expect(sim.state.bobby.stun).toBe(C.FLASH_STUN);
+    sim.state.bobby.stun = 0;
+    put(sim, 0, 40 + C.FLASH_RANGE + 3, 18);                       // too far
+    give(sim, 'flash'); sim.useItem(0, 'flash');
+    expect(sim.state.bobby.stun).toBe(0);
+    expect(p.lives).toBe(3);
+  });
+  it('alarm clock draws Bobby away, and he stamps on it', () => {
+    const sim = started();
+    const p = put(sim, 0, 60, 18); p.yaw = yawTo(-1, 0);           // facing west along the hall
+    putBobby(sim, 44, 18, 20, 18);                                 // back turned, 16 m off
+    p.crouch = true;
+    give(sim, 'decoy'); sim.useItem(0, 'decoy');
+    expect(sim.state.decoys.length).toBe(1);
+    const d = { ...sim.state.decoys[0] };
+    expect(dist(d.x, d.z, 60, 18)).toBeGreaterThan(3);
+    put(sim, 0, 5, 40);                                            // the player slips away into the janitor safe room
+    const evs = run(sim, 12, () => { p.x = 5; p.z = 40; p.safeT = 20; });
+    expect(evs.some(e => e.e === 'ring')).toBe(true);
+    expect(evs.some(e => e.e === 'decoyEnd' && e.smashed)).toBe(true);
+    expect(sim.state.decoys.length).toBe(0);
+  });
+});
+
+describe('story notes', () => {
+  it('has 6 notes, found by walking over them, and reports how many were found at the end', () => {
+    const sim = started();
+    sim.brain = null as any; sim.state.bobby.human = true;
+    expect(sim.state.notes.length).toBe(C.NOTES);
+    const evs: Ev[] = [];
+    for (let n = 0; n < 4; n++) { const pl = map.notePlaces[n]; put(sim, 0, pl.x, pl.z).y = pl.y; sim.step(DT); evs.push(...sim.drainEvents()); }
+    expect(evs.filter(e => e.e === 'note').length).toBe(4);
+    for (const f of sim.state.fuses) f.taken = true; sim.state.fusesGot = 3;
+    put(sim, 0, 36, 67);
+    const end = run(sim, 0.2).find(e => e.e === 'end') as any;
+    expect(end.won).toBe(true); expect(end.notes).toBe(4);
+  });
+});
+
+describe('three players', () => {
+  it('supports 3 runners in co-op: everyone standing must reach the exit', () => {
+    const sim = started('coop', 5, { players: 3 });
+    sim.brain = null as any; sim.state.bobby.human = true;
+    expect(sim.state.players.length).toBe(3);
+    for (const f of sim.state.fuses) f.taken = true; sim.state.fusesGot = 3;
+    put(sim, 0, 35, 67); put(sim, 1, 36, 67); put(sim, 2, 40, 18);
+    sim.step(DT);
+    expect(sim.state.phase).toBe('play');
+    put(sim, 2, 37, 67); sim.step(DT);
+    expect(sim.state.phase).toBe('won');
+  });
+  it('supports 2 runners against a human Bobby, with the same team rules', () => {
+    const sim = started('versus', 5, { players: 2, humanBobby: true });
+    const [a, b] = sim.state.players;
+    while (b.st !== 'down') { b.protect = 0; b.inSafe = -1; b.x = 40; b.z = 18; sim.hit(b, 'bat'); }
+    expect(sim.state.phase).toBe('play');
+    while (a.st !== 'down') { a.protect = 0; a.inSafe = -1; a.x = 40; a.z = 18; sim.hit(a, 'bat'); }
+    expect(sim.state.phase).toBe('lost');
   });
 });

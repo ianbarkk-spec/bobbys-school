@@ -3,14 +3,14 @@
 import { Rect, Rng, V2, angDiff, dist, fwdX, fwdZ, inRect, segHitsRect, yawTo } from './geom';
 import { Gap, HideSpot, Room, SchoolMap, floorY, gapRect, getMap, roomAt } from './map';
 import { NavMesh } from './nav';
-import { BobbyState, C, Ev, GameState, Mode, PlayerState } from './state';
+import { BobbyState, C, Ev, GameState, ITEM_KINDS, ItemKind, Mode, PlayerState } from './state';
 import { BobbyBrain } from './ai';
 
 export interface PoseIn {
   x: number; z: number; yaw: number; pitch: number;
   crouch?: boolean; sprint?: boolean; moving?: boolean; light?: boolean; tp: number;
 }
-export interface Target { kind: 'none' | 'leave' | 'fuse' | 'hide' | 'door' | 'locked' | 'open' ; id: number; label: string }
+export interface Target { kind: 'none' | 'leave' | 'fuse' | 'hide' | 'door' | 'locked' | 'open' | 'smash'; id: number; label: string }
 
 let navCache: { bobby: NavMesh; all: NavMesh; blockers: Rect[] } | null = null;
 export function getNav(map: SchoolMap) {
@@ -41,13 +41,15 @@ export class Sim {
   private noiseT: number[] = [];
   private lastBobbyOk: V2;
   private struck = false;
+  private decoyId = 1;
+  private heardT = -99;
 
   constructor(mode: Mode, seed: number, opts: { players?: number; humanBobby?: boolean } = {}) {
     this.map = getMap();
     const nav = getNav(this.map);
     this.navB = nav.bobby; this.navP = nav.all; this.blockers = nav.blockers;
     this.rng = new Rng(seed);
-    const nPlayers = opts.players ?? (mode === 'coop' ? 2 : 1);
+    const nPlayers = Math.min(3, Math.max(1, opts.players ?? (mode === 'coop' ? 2 : 1)));
     const human = !!opts.humanBobby;
     const players: PlayerState[] = [];
     for (let i = 0; i < nPlayers; i++) {
@@ -55,7 +57,7 @@ export class Sim {
       players.push({
         id: i, x: s.x, y: 0, z: s.z, yaw: s.yaw, pitch: 0, crouch: false, sprint: false, moving: false, light: true,
         lives: C.LIVES, st: 'active', spot: -1, protect: 0, safeT: C.SAFE_STAY, lockout: 0, inSafe: -1, breath: C.BREATH,
-        tp: 0, revived: false, seenHiding: false, vx: 0, vz: 0,
+        tp: 0, revived: false, seenHiding: false, inv: { soda: 0, decoy: 0, flash: 0, bandage: 0 }, boost: 0, vx: 0, vz: 0,
       });
     }
     // Bobby starts at whichever spawn is farthest (by walking distance) from the players.
@@ -68,15 +70,18 @@ export class Sim {
     const bp = this.navB.nearest(best.x, best.z);
     const bobby: BobbyState = {
       x: bp.x, y: floorY(this.map, bp.x, bp.z), z: bp.z, yaw: 0, pitch: 0, st: 'frozen', act: '', actT: 0, actArg: -1,
-      stun: 0, meleeCd: 0, throwCd: 0, duck: false, moving: false, run: false, human, alert: 0, tp: 0,
+      stun: 0, meleeCd: 0, throwCd: 0, smashCd: 0, duck: false, moving: false, run: false, human, alert: 0, tp: 0,
     };
     this.lastBobbyOk = { x: bp.x, z: bp.z };
     this.state = {
       mode, seed, phase: 'head', time: 0, headT: C.HEAD_START, players, bobby, balls: [],
       doors: this.map.gaps.map(() => false),
-      spots: this.map.spots.map(() => ({ occ: -1, seen: false, lock: 0 })),
+      doorsBroken: this.map.gaps.map(() => false),
+      spots: this.map.spots.map(() => ({ occ: -1, seen: false, lock: 0, broken: false })),
       fuses: this.placeFuses(), fusesGot: 0, paused: false,
+      items: [], notes: this.map.notePlaces.map(() => false), decoys: [],
     };
+    this.state.items = this.placeItems();
     if (!human) this.brain = new BobbyBrain(this);
   }
 
@@ -94,6 +99,22 @@ export class Sim {
         if (picked.length === C.FUSES) return picked.map(place => ({ place, taken: false }));
       }
     }
+  }
+
+  /** Scatter items around the school: mostly sodas and clocks, a couple of flashes, one bandage. */
+  private placeItems() {
+    const kinds: ItemKind[] = ['soda', 'soda', 'soda', 'decoy', 'decoy', 'decoy', 'flash', 'flash', 'bandage'];
+    while (kinds.length < C.ITEMS) kinds.push(this.rng.pick(['soda', 'decoy', 'flash'] as ItemKind[]));
+    const free = this.map.itemPlaces.map((_, i) => i), s0 = this.map.playerStarts[0];
+    const out: { place: number; kind: ItemKind; taken: boolean }[] = [];
+    for (const kind of kinds) {
+      for (let tries = 0; tries < 50 && free.length; tries++) {
+        const k = this.rng.int(free.length), pl = this.map.itemPlaces[free[k]];
+        if (dist(pl.x, pl.z, s0.x, s0.z) < 10 && tries < 40) continue;
+        out.push({ place: free[k], kind, taken: false }); free.splice(k, 1); break;
+      }
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ queries
@@ -164,13 +185,13 @@ export class Sim {
       const d = Math.min(dist(p.x, p.z, sp.ax, sp.az), dist(p.x, p.z, sp.x, sp.z));
       if (d > 1.8 || d >= bd || !facing(sp.x, sp.z, dist(p.x, p.z, sp.x, sp.z))) continue;
       const ss = s.spots[sp.id];
-      if (ss.occ >= 0 || ss.lock > 0) continue;
+      if (ss.occ >= 0 || ss.lock > 0 || ss.broken) continue;
       bd = d; best = { kind: 'hide', id: sp.id, label: 'Hide' };
     }
     for (const g of m.gaps) {
       if (!g.door || Math.abs(g.y - p.y) > 1.5) continue;
       const d = dist(p.x, p.z, g.x, g.z);
-      if (d > C.REACH || d >= bd - 0.3 || !facing(g.x, g.z, d)) continue;
+      if (d > C.REACH || d >= bd - 0.3 || !facing(g.x, g.z, d) || s.doorsBroken[g.id]) continue;
       bd = d;
       if (g.exit && s.fusesGot < C.FUSES) best = { kind: 'locked', id: g.id, label: 'Locked' };
       else best = { kind: 'door', id: g.id, label: s.doors[g.id] ? 'Close' : 'Open' };
@@ -184,10 +205,13 @@ export class Sim {
     let best: Target = { kind: 'none', id: -1, label: '' }, bd = Infinity;
     for (const sp of m.spots) {
       const d = Math.min(dist(b.x, b.z, sp.ax, sp.az), dist(b.x, b.z, sp.x, sp.z));
-      if (d < 2.2 && d < bd && Math.abs(sp.y - b.y) < 1.5) { bd = d; best = { kind: 'open', id: sp.id, label: 'Search' }; }
+      const ss = this.state.spots[sp.id];
+      if (ss.broken || d >= 2.2 || d >= bd || Math.abs(sp.y - b.y) > 1.5) continue;
+      bd = d;
+      best = ss.occ >= 0 && ss.seen ? { kind: 'open', id: sp.id, label: 'Open' } : { kind: 'smash', id: sp.id, label: sp.sturdy ? 'Solid' : b.smashCd > 0 ? 'Wait' : 'Smash' };
     }
     for (const g of m.gaps) {
-      if (!g.door || g.exit || g.safeRoom >= 0 || Math.abs(g.y - b.y) > 1.5) continue;
+      if (!g.door || g.exit || g.safeRoom >= 0 || Math.abs(g.y - b.y) > 1.5 || this.state.doorsBroken[g.id]) continue;
       const d = dist(b.x, b.z, g.x, g.z);
       if (d < 2.4 && d < bd - 0.3) { bd = d; best = { kind: 'door', id: g.id, label: this.state.doors[g.id] ? 'Close' : 'Open' }; }
     }
@@ -233,10 +257,11 @@ export class Sim {
     else {
       const t = this.targetForBobby();
       if (t.kind === 'door') this.setDoor(t.id, !s.doors[t.id], -1);
-      else if (t.kind === 'open') {
-        const ss = s.spots[t.id];
-        if (ss.occ >= 0 && ss.seen) this.startAct('open', t.id);
-        else this.events.push({ e: 'deny', spot: t.id });
+      else if (t.kind === 'open') this.startAct('open', t.id);
+      else if (t.kind === 'smash') {
+        // he did not see anyone go in, so he cannot open it. He can smash it, if it is not part of the building.
+        if (this.map.spots[t.id].sturdy || b.smashCd > 0) this.events.push({ e: 'deny', spot: t.id });
+        else this.startAct('smash', t.id);
       }
     }
   }
@@ -244,7 +269,7 @@ export class Sim {
   // ------------------------------------------------------------------ actions
   setDoor(id: number, open: boolean, by: number) {
     const s = this.state, g = this.map.gaps[id];
-    if (!g || !g.door || s.doors[id] === open) return;
+    if (!g || !g.door || s.doors[id] === open || s.doorsBroken[id]) return;
     if (g.exit && s.fusesGot < C.FUSES) return;
     if (!open) {
       // never shut a door on somebody
@@ -258,9 +283,45 @@ export class Sim {
     this.noise(g.x, g.z, quiet ? C.NOISE_DOOR * 0.5 : C.NOISE_DOOR, by);
   }
 
+  /** Bobby smashes a door off its hinges. It stays open for the rest of the game. */
+  breakDoor(id: number) {
+    const s = this.state, g = this.map.gaps[id];
+    if (!g || !g.door || g.exit || g.safeRoom >= 0 || s.doorsBroken[id]) return;
+    s.doors[id] = true; s.doorsBroken[id] = true;
+    this.events.push({ e: 'doorBreak', id });
+  }
+
+  /** A player uses something they are carrying. */
+  useItem(id: number, kind: ItemKind) {
+    const s = this.state, p = s.players[id], b = s.bobby;
+    if (!p || p.st !== 'active' || !ITEM_KINDS.includes(kind) || p.inv[kind] <= 0) return;
+    if (s.phase === 'won' || s.phase === 'lost') return;
+    let ok = true, x = p.x, z = p.z;
+    if (kind === 'soda') { p.boost = C.BOOST; this.noise(p.x, p.z, 4, id); }
+    else if (kind === 'bandage') { if (p.lives >= C.LIVES) return; p.lives++; }
+    else if (kind === 'flash') {
+      // blinds Bobby if he is close, in view, and looking roughly your way
+      const dx = p.x - b.x, dz = p.z - b.z, d = Math.hypot(dx, dz);
+      ok = s.phase === 'play' && d <= C.FLASH_RANGE && Math.abs(p.y - b.y) < 2 && Math.abs(angDiff(yawTo(dx, dz), b.yaw)) < 1.3 && this.losClear(b.x, b.z, p.x, p.z);
+      if (ok) { b.stun = Math.max(b.stun, C.FLASH_STUN); b.act = ''; this.brain?.blinded(); }
+      this.noise(p.x, p.z, 9, id);
+    } else {
+      // wind-up alarm clock: slides along the floor in front of you, then rings
+      const fx = fwdX(p.yaw), fz = fwdZ(p.yaw);
+      for (let d = 0.5; d <= C.DECOY_THROW; d += 0.5) {
+        const nx = p.x + fx * d, nz = p.z + fz * d, r = roomAt(this.map, nx, nz);
+        if (!r || r.safe || !this.losClear(p.x, p.z, nx, nz) || !this.navP.isWalkable(nx, nz)) break;
+        x = nx; z = nz;
+      }
+      s.decoys.push({ id: this.decoyId++, x, y: floorY(this.map, x, z), z, t: 0, by: id });
+    }
+    p.inv[kind]--;
+    this.events.push({ e: 'use', p: id, kind, ok, x, z });
+  }
+
   enterSpot(p: PlayerState, spotId: number) {
     const ss = this.state.spots[spotId], sp = this.map.spots[spotId];
-    if (p.st !== 'active' || ss.occ >= 0 || ss.lock > 0) return;
+    if (p.st !== 'active' || ss.occ >= 0 || ss.lock > 0 || ss.broken) return;
     const seen = this.witnessed(p);
     ss.occ = p.id; ss.seen = seen;
     p.st = 'hiding'; p.spot = spotId; p.breath = C.BREATH; p.seenHiding = seen;
@@ -284,6 +345,7 @@ export class Sim {
     f.taken = true; s.fusesGot++;
     const pl = this.map.fusePlaces[place];
     this.events.push({ e: 'fuse', p: p.id, n: s.fusesGot, x: pl.x, z: pl.z });
+    this.events.push({ e: 'rage', n: s.fusesGot });
     this.noise(pl.x, pl.z, C.NOISE_FUSE, p.id);
   }
 
@@ -296,12 +358,13 @@ export class Sim {
     }
   }
 
-  startAct(act: 'swing' | 'throw' | 'open', arg: number) {
+  startAct(act: 'swing' | 'throw' | 'open' | 'smash', arg: number) {
     const b = this.state.bobby;
     b.act = act; b.actT = 0; b.actArg = arg; this.struck = false;
     if (act === 'swing') { b.meleeCd = C.MELEE_WINDUP + C.MELEE_RECOVER; this.events.push({ e: 'swing' }); }
     if (act === 'throw') { b.throwCd = C.THROW_CD; this.events.push({ e: 'throw' }); }
     if (act === 'open') this.events.push({ e: 'open', spot: arg });
+    if (act === 'smash') { b.smashCd = C.SMASH_CD; this.events.push({ e: 'smashWarn', spot: arg }); }
   }
 
   /** A player loses a life. Returns true if the hit counted. */
@@ -365,7 +428,7 @@ export class Sim {
   private end(won: boolean) {
     if (this.state.phase === 'won' || this.state.phase === 'lost') return;
     this.state.phase = won ? 'won' : 'lost';
-    this.events.push({ e: 'end', won });
+    this.events.push({ e: 'end', won, notes: this.state.notes.filter(Boolean).length });
   }
 
   // ------------------------------------------------------------------ the tick
@@ -382,6 +445,7 @@ export class Sim {
     // ----- players
     for (const p of s.players) {
       if (p.protect > 0) p.protect = Math.max(0, p.protect - dt);
+      if (p.boost > 0) p.boost = Math.max(0, p.boost - dt);
       if (p.lockout > 0) p.lockout = Math.max(0, p.lockout - dt);
       if (p.st === 'hiding') {
         p.breath -= dt;
@@ -396,7 +460,7 @@ export class Sim {
         else {
           p.inSafe = r.id; p.safeT -= dt;
           if (p.safeT <= 0) this.eject(p, r, true);
-          else if (s.mode === 'coop') {
+          else if (s.players.length > 1) {
             const mate = s.players.find(q => q !== p && q.st === 'down' && !q.revived);
             if (mate) {
               mate.revived = true; mate.lives = 1; mate.st = 'active'; mate.protect = C.PROTECT;
@@ -417,6 +481,26 @@ export class Sim {
         const pl = m.fusePlaces[f.place];
         if (dist(p.x, p.z, pl.x, pl.z) < 1.0 && Math.abs(pl.y - p.y) < 1.5) this.takeFuse(p, f.place);
       }
+      // items and story notes too
+      for (const it of s.items) {
+        if (it.taken || p.inv[it.kind] >= C.MAX_CARRY) continue;
+        const pl = m.itemPlaces[it.place];
+        if (dist(p.x, p.z, pl.x, pl.z) < 1.0 && Math.abs(pl.y - p.y) < 1.5) { it.taken = true; p.inv[it.kind]++; this.events.push({ e: 'item', p: p.id, kind: it.kind }); }
+      }
+      for (let n = 0; n < s.notes.length; n++) {
+        if (s.notes[n]) continue;
+        const pl = m.notePlaces[n];
+        if (dist(p.x, p.z, pl.x, pl.z) < 1.0 && Math.abs(pl.y - p.y) < 1.5) { s.notes[n] = true; this.events.push({ e: 'note', p: p.id, n }); }
+      }
+    }
+    // alarm clocks: tick, then ring until they run down or Bobby stamps on them
+    for (let i = s.decoys.length - 1; i >= 0; i--) {
+      const d = s.decoys[i], before = d.t;
+      d.t += dt;
+      if (before < C.DECOY_DELAY && d.t >= C.DECOY_DELAY) this.events.push({ e: 'ring', id: d.id, x: d.x, y: d.y, z: d.z });
+      if (d.t >= C.DECOY_DELAY) this.noise(d.x, d.z, C.NOISE_DECOY, d.by);
+      const stamped = s.phase === 'play' && d.t >= C.DECOY_DELAY && dist(s.bobby.x, s.bobby.z, d.x, d.z) < 1.4;
+      if (stamped || d.t >= C.DECOY_DELAY + C.DECOY_TIME) { this.events.push({ e: 'decoyEnd', x: d.x, y: d.y, z: d.z, smashed: stamped }); s.decoys.splice(i, 1); }
     }
     // escape
     if (s.fusesGot >= C.FUSES) {
@@ -431,6 +515,7 @@ export class Sim {
     // ----- Bobby
     if (b.meleeCd > 0) b.meleeCd = Math.max(0, b.meleeCd - dt);
     if (b.throwCd > 0) b.throwCd = Math.max(0, b.throwCd - dt);
+    if (b.smashCd > 0) b.smashCd = Math.max(0, b.smashCd - dt);
     if (s.phase === 'head') { b.st = 'frozen'; b.moving = false; b.alert = 0; }
     else if (b.stun > 0) { b.stun = Math.max(0, b.stun - dt); b.st = 'stunned'; b.moving = false; b.act = ''; }
     else {
@@ -472,6 +557,11 @@ export class Sim {
           if (!this.losClear(b.x, b.z, p.x, p.z)) continue;
           if (this.hit(p, 'bat')) break;
         }
+        // a human Bobby's bat also takes closed doors off their hinges
+        if (b.human) for (const g of this.map.gaps) {
+          if (!g.door || s.doors[g.id] || dist(b.x, b.z, g.x, g.z) > 2 || Math.abs(g.y - b.y) > 1.5) continue;
+          if (Math.abs(angDiff(yawTo(g.x - b.x, g.z - b.z), b.yaw)) < C.MELEE_ARC) this.breakDoor(g.id);
+        }
       }
       if (b.actT >= C.MELEE_WINDUP + 0.45) b.act = '';
     } else if (b.act === 'throw') {
@@ -484,6 +574,26 @@ export class Sim {
         if (ss && ss.occ >= 0 && ss.seen) this.hit(s.players[ss.occ], 'pull');
       }
       if (b.actT >= C.OPEN_TIME + 0.3) b.act = '';
+    } else if (b.act === 'smash') {
+      // a long, loud wind-up: anyone inside has time to get out before the bat comes down
+      if (!this.struck && b.actT >= C.SMASH_WINDUP) {
+        this.struck = true;
+        const ss = s.spots[b.actArg], sp = this.map.spots[b.actArg];
+        if (ss && !ss.broken && !sp.sturdy) {
+          const who = ss.occ;
+          if (who >= 0) {
+            // thrown out into the open, shaken but not hurt
+            const p = s.players[who];
+            ss.occ = -1; ss.seen = false;
+            p.st = 'active'; p.spot = -1; p.seenHiding = false;
+            p.x = sp.ax; p.z = sp.az; p.y = floorY(this.map, p.x, p.z); p.yaw = sp.yaw; p.tp++;
+            this.brain?.alertTo(who);
+          }
+          ss.broken = true;
+          this.events.push({ e: 'smashed', spot: b.actArg, p: who });
+        }
+      }
+      if (b.actT >= C.SMASH_WINDUP + C.SMASH_RECOVER) b.act = '';
     }
   }
 

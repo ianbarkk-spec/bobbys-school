@@ -15,8 +15,13 @@ export const C = {
   B_PATROL: 2.2, B_SEARCH: 3.0, B_CHASE: 4.6, B_HUMAN_WALK: 3.2, B_HUMAN_RUN: 4.6,
   SEE_LIT: 18, SEE_DARK: 8, FOV: 0.96, HUMAN_FOV: 0.85, HUMAN_SEE_LIT: 22, HUMAN_SEE_DARK: 10,
   REACH: 2.0, FUSES: 3, OPEN_TIME: 1.1, SEARCH_TIME: 20,
+  SMASH_WINDUP: 2.2, SMASH_RECOVER: 1.2, SMASH_CD: 22, RAGE_SPEED: 0.25,
+  ITEMS: 11, MAX_CARRY: 2, BOOST: 8, FLASH_RANGE: 8, FLASH_STUN: 3.5, DECOY_DELAY: 1.5, DECOY_TIME: 8, NOISE_DECOY: 18, DECOY_THROW: 7, NOTES: 6,
   PLAYER_H: 1.7, BOBBY_H: 2.6,
 };
+
+export type ItemKind = 'soda' | 'decoy' | 'flash' | 'bandage';
+export const ITEM_KINDS: ItemKind[] = ['soda', 'decoy', 'flash', 'bandage'];
 
 export interface PlayerState {
   id: number; x: number; y: number; z: number; yaw: number; pitch: number;
@@ -31,24 +36,31 @@ export interface PlayerState {
   tp: number;         // teleport counter; a device ignores its own old positions after a teleport
   revived: boolean;   // co-op: this player has already been revived once
   seenHiding: boolean;
+  inv: Record<ItemKind, number>;   // items carried
+  boost: number;                    // seconds of soda energy left
   vx: number; vz: number;
 }
 
 export interface BobbyState {
   x: number; y: number; z: number; yaw: number; pitch: number;
   st: string;         // what he is doing (frozen, patrol, listen, investigate, chase, search, stunned)
-  act: '' | 'swing' | 'throw' | 'open'; actT: number; actArg: number;
-  stun: number; meleeCd: number; throwCd: number;
+  act: '' | 'swing' | 'throw' | 'open' | 'smash'; actT: number; actArg: number;
+  stun: number; meleeCd: number; throwCd: number; smashCd: number;
   duck: boolean; moving: boolean; run: boolean; human: boolean; alert: number; tp: number;
 }
 
 export interface Ball { id: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; d: number }
-export interface SpotState { occ: number; seen: boolean; lock: number }
+export interface SpotState { occ: number; seen: boolean; lock: number; broken: boolean }
+export interface Decoy { id: number; x: number; y: number; z: number; t: number; by: number }
 
 export interface GameState {
   mode: Mode; seed: number; phase: Phase; time: number; headT: number;
   players: PlayerState[]; bobby: BobbyState; balls: Ball[];
   doors: boolean[];           // per gap id: open?
+  doorsBroken: boolean[];     // per gap id: smashed off its hinges (stays open for good)
+  items: { place: number; kind: ItemKind; taken: boolean }[];
+  notes: boolean[];           // story notes found (shared by the team)
+  decoys: Decoy[];
   spots: SpotState[];
   fuses: { place: number; taken: boolean }[];
   fusesGot: number;
@@ -74,4 +86,14 @@ export type Ev =
   | { e: 'eject'; p: number }
   | { e: 'revive'; p: number; by: number }
   | { e: 'noise'; x: number; z: number; r: number }
-  | { e: 'end'; won: boolean };
+  | { e: 'item'; p: number; kind: ItemKind }
+  | { e: 'use'; p: number; kind: ItemKind; ok: boolean; x: number; z: number }
+  | { e: 'note'; p: number; n: number }
+  | { e: 'ring'; id: number; x: number; y: number; z: number }
+  | { e: 'decoyEnd'; x: number; y: number; z: number; smashed: boolean }
+  | { e: 'smashWarn'; spot: number }
+  | { e: 'smashed'; spot: number; p: number }
+  | { e: 'doorBreak'; id: number }
+  | { e: 'heard'; p: number }
+  | { e: 'rage'; n: number }
+  | { e: 'end'; won: boolean; notes: number };

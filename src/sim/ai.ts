@@ -22,6 +22,8 @@ export class BobbyBrain {
   private visited: number[];
   private stuckT = 0; private stuckX = 0; private stuckZ = 0;
   private modeT = 0;
+  private smashT = 0;         // time of his last smash
+  private heardT = -99;
 
   constructor(private s: Sim) {
     this.visited = s.map.rooms.map(() => -s.rng.range(0, 60));
@@ -34,6 +36,18 @@ export class BobbyBrain {
     this.mode = 'patrol'; this.target = -1; this.seenT = 99; this.susp.fill(0); this.goal = null; this.path = [];
     this.pickPatrolGoal(true);
   }
+
+  /** A camera flash: he loses the player but remembers roughly where they were. */
+  blinded() { if (this.mode === 'chase') this.beginSearch(this.lastKnown); this.susp.fill(0); }
+  /** Something he smashed had someone in it. */
+  alertTo(playerId: number) {
+    const p = this.s.state.players[playerId];
+    this.susp[playerId] = 1; this.target = playerId; this.seenT = 0; this.lastKnown = { x: p.x, z: p.z };
+    if (this.mode !== 'chase') this.s.events.push({ e: 'spotted', p: playerId });
+    this.setMode('chase');
+  }
+  /** He gets faster with every fuse the players find. */
+  private fast(v: number) { return v + this.s.state.fusesGot * C.RAGE_SPEED; }
 
   private setMode(m: Mode) { if (this.mode !== m) { this.mode = m; this.modeT = 0; } }
 
@@ -72,7 +86,7 @@ export class BobbyBrain {
     if (this.mode !== 'chase' && !b.act) {
       // hearing: the loudest thing in earshot pulls him over
       const ears = this.mode === 'listen' ? 1.5 : 1;
-      let bn: { x: number; z: number; r: number } | null = null, bs = 0;
+      let bn: { x: number; z: number; r: number; by: number } | null = null, bs = 0;
       for (const n of s.noises) {
         const d = dist(b.x, b.z, n.x, n.z);
         if (n.by < 0 || d > n.r * ears) continue;
@@ -82,7 +96,9 @@ export class BobbyBrain {
       if (bn) {
         const j = 1.5;
         const g = s.navB.nearest(bn.x + s.rng.range(-j, j), bn.z + s.rng.range(-j, j));
-        this.goal = { x: g.x, z: g.z }; this.setMode('investigate'); this.wait = 0;
+        this.goal = { x: g.x, z: g.z }; this.wait = 0;
+        if (this.mode !== 'investigate' && st.time - this.heardT > 5) { this.heardT = st.time; s.events.push({ e: 'heard', p: bn.by }); }
+        this.setMode('investigate');
       }
     }
 
@@ -94,7 +110,7 @@ export class BobbyBrain {
       case 'chase': this.chase(dt); break;
       case 'search': this.search(dt); break;
       case 'investigate':
-        if (this.goal && this.moveTo(this.goal, C.B_SEARCH, dt)) {
+        if (this.goal && this.moveTo(this.goal, this.fast(C.B_SEARCH), dt)) {
           if (this.lookAround(dt, 2.5)) { this.setMode('patrol'); this.goal = null; }
         }
         break;
@@ -104,7 +120,7 @@ export class BobbyBrain {
         break;
       default:
         if (!this.goal) this.pickPatrolGoal(false);
-        if (this.goal && this.moveTo(this.goal, C.B_PATROL, dt)) {
+        if (this.goal && this.moveTo(this.goal, this.fast(C.B_PATROL), dt)) {
           if (this.lookAround(dt, 1.2)) {
             this.goal = null;
             if (s.rng.chance(0.3)) { this.setMode('listen'); this.wait = 0; }
@@ -124,7 +140,7 @@ export class BobbyBrain {
       const ss = st.spots[p.spot], sp = s.map.spots[p.spot];
       if (ss.seen) {
         // he saw them go in: walk up and open it
-        if (this.moveTo({ x: sp.ax, z: sp.az }, C.B_CHASE, dt, 0.5)) {
+        if (this.moveTo({ x: sp.ax, z: sp.az }, this.fast(C.B_CHASE), dt, 0.5)) {
           b.yaw = yawTo(sp.x - b.x, sp.z - b.z);
           s.startAct('open', p.spot);
         }
@@ -148,7 +164,7 @@ export class BobbyBrain {
     if (vis && d > 4.5 && d < C.THROW_RANGE - 1 && b.throwCd <= 0 && Math.abs(angDiff(yawTo(p.x - b.x, p.z - b.z), b.yaw)) < 0.5) {
       s.startAct('throw', p.id); return;
     }
-    const there = this.moveTo(this.lastKnown, C.B_CHASE, dt, vis ? 1.2 : 0.6);
+    const there = this.moveTo(this.lastKnown, this.fast(C.B_CHASE), dt, vis ? 1.2 : 0.6);
     if (!vis && (there || this.seenT > 7)) this.beginSearch(this.lastKnown);
     else if (vis && there) b.yaw = yawTo(p.x - b.x, p.z - b.z);
   }
@@ -173,15 +189,22 @@ export class BobbyBrain {
     this.searchT -= dt;
     const pt = this.searchPts[0];
     if (!pt || this.searchT <= 0) { s.events.push({ e: 'giveup' }); this.setMode('patrol'); this.goal = null; return; }
-    if (this.moveTo(pt, C.B_SEARCH, dt, 0.5)) {
+    if (this.moveTo(pt, this.fast(C.B_SEARCH), dt, 0.5)) {
       let hold = 1.4;
       if (pt.spot >= 0) {
         // stand at a hiding spot and stare. He can only open it if he saw someone go in, and then he would be chasing.
         const sp = s.map.spots[pt.spot];
         b.yaw = yawTo(sp.x - b.x, sp.z - b.z);
-        if (s.state.spots[pt.spot].occ >= 0) { hold = 2.4; if (this.wait === 0) s.events.push({ e: 'sniff', spot: pt.spot }); }
+        const ss = s.state.spots[pt.spot];
+        if (ss.occ >= 0) { hold = 2.4; if (this.wait === 0) s.events.push({ e: 'sniff', spot: pt.spot }); }
         this.wait += dt;
-        if (this.wait >= hold) { this.wait = 0; this.searchPts.shift(); }
+        if (this.wait >= hold) {
+          this.wait = 0; this.searchPts.shift();
+          // He cannot open a spot he did not see used. But when he is sure someone is close, he loses his temper
+          // and smashes one. He does not know which spot is the right one; the more fuses are gone, the angrier he is.
+          const angry = 0.3 + s.state.fusesGot * 0.15;
+          if (!sp.sturdy && !ss.broken && b.smashCd <= 0 && s.rng.chance(angry)) { s.startAct('smash', pt.spot); this.smashT = s.state.time; }
+        }
       } else if (this.lookAround(dt, hold)) this.searchPts.shift();
     }
   }
@@ -244,7 +267,10 @@ export class BobbyBrain {
       if (!g.door || s.state.doors[g.id] || g.exit || g.safeRoom >= 0) continue;
       if (Math.abs(g.x - b.x) > 3 || Math.abs(g.z - b.z) > 3) continue;
       if (segHitsRect(b.x, b.z, ex, ez, gapRect(g, 0.1))) {
-        s.setDoor(g.id, true, -1); this.doorWait = 0.55; b.moving = false; return false;
+        // on patrol he opens doors. In a chase he goes straight through them.
+        if (this.mode === 'chase') { s.breakDoor(g.id); this.doorWait = 0.3; }
+        else { s.setDoor(g.id, true, -1); this.doorWait = 0.55; }
+        b.moving = false; return false;
       }
     }
     const want = yawTo(dx, dz), turn = angDiff(want, b.yaw), maxTurn = 7 * dt;
