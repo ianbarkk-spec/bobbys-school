@@ -63,7 +63,12 @@ async function boot() {
     ui.setLoad(1, 'Could not start: ' + (e instanceof Error ? e.message : String(e)));
   }
 }
-function loop(t: number) { requestAnimationFrame(loop); game.frame(t); }
+function loop(t: number) {
+  requestAnimationFrame(loop);
+  // never leave a player frozen behind a pause that has no screen showing
+  if (game.running && game.paused && ui.current === '') game.setPaused(false);
+  game.frame(t);
+}
 
 ui.onSettings = s => {
   audio.setVolume(s.volume); controls.sens = s.sens;

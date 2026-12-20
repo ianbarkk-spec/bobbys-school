@@ -62,6 +62,7 @@ export class Game {
   private scareT = 0; private scare = { x: 0, y: 0, z: 0, yaw: 0 }; private humT = 0; private humStep = 0; private scrapeT = 0;
   private warnSpot = -1; private blindT = 0; private nearBobby = 0;
   private patchMeshes: THREE.Group[] = []; private mapT = 0;
+  private lastSnap = 0; private whyT = 0; private wake: any = null;
   private blackT = 0; private croakT = 5; private hauntT = 45; private ghost!: BobbyModel; private ghostT = 0; private ghostState: any = null;
   onNote: (n: number) => void = () => {};
   private pendingEv: Ev[] = []; private snapT = 0; private poseT = 0;
@@ -158,7 +159,9 @@ export class Game {
     for (const d of this.debris.values()) this.world.root.remove(d);
     this.debris.clear();
     for (const d of this.world.doors) (d.pivot.children[0] as THREE.Mesh).rotation.x = 0;
-    this.running = true; this.paused = false;
+    this.running = true; this.paused = false; this.lastSnap = performance.now(); this.whyT = 0;
+    if (cfg.net) setTimeout(() => { if (this.running) this.ui.toast(bob ? 'You are BOBBY. You are frozen while he counts to 15, then go and find them.' : cfg.mode === 'versus' ? 'You are HIDING. Another player is Bobby.' : 'You are hiding together. Stay close or split up.', bob ? 'bad' : 'good', 6); }, 400);
+    void this.keepAwake();
     this.controls.sprint = false; this.controls.crouch = false;
     this.controls.setEnabled(true);
     this.ui.show(null); this.ui.hud(true, bob);
@@ -199,6 +202,11 @@ export class Game {
     if (c.authoritative) this.sim.useItem(c.id, kind); else c.net?.send({ t: 'item', k: kind });
   }
 
+  /** Stop the screen going to sleep mid-game (a sleeping host freezes the game for everyone). */
+  private async keepAwake() {
+    try { const wl = (navigator as any).wakeLock; if (wl && (!this.wake || this.wake.released)) this.wake = await wl.request('screen'); } catch { /* not supported or not allowed */ }
+  }
+
   /** A message from another device. On the host, slot says which guest sent it. */
   onNet(m: any, slot = 0) {
     const c = this.cfg; if (!c || !this.running) return;
@@ -213,6 +221,7 @@ export class Game {
       else if (m.t === 'power' && e.bobby) this.sim.bobbyPower(m.k);
     } else if (m.t === 'snap') {
       Object.assign(this.sim.state, m.s as GameState);
+      this.lastSnap = performance.now();
       const now = performance.now() / 1000, s = this.sim.state;
       this.lerpB.push(now, s.bobby.x, s.bobby.y, s.bobby.z, s.bobby.yaw);
       s.players.forEach((p, i) => this.lerpP[i].push(now, p.x, p.y, p.z, p.yaw));
@@ -258,6 +267,16 @@ export class Game {
     const canMove = !this.paused && (bob ? s.phase === 'play' && s.bobby.stun <= 0 && s.bobby.act !== 'swing' && s.bobby.act !== 'open' : !!self && self.st === 'active' && s.phase !== 'won' && s.phase !== 'lost');
     let mx = ctl.moveX, my = ctl.moveY;
     const mag = Math.min(1, Math.hypot(mx, my));
+    // if you are pushing the stick and nothing happens, say why
+    this.whyT -= dt;
+    if (mag > 0.3 && !canMove && !this.paused && this.whyT <= 0) {
+      this.whyT = 2.5;
+      const why = bob ? (s.phase === 'head' ? `Bobby is frozen for ${Math.ceil(s.headT)} more seconds. You can look around.` : s.bobby.stun > 0 ? 'Stunned for a moment.' : s.bobby.act ? '' : '')
+        : self!.st === 'hiding' ? 'You are hiding. Press USE to get out.' : self!.st === 'down' ? 'You are out of lives. You are watching a friend.' : '';
+      if (why) this.ui.toast(why, 'bad', 2.4);
+    }
+    // a guest whose host has gone quiet: the host's device runs the game
+    if (!c.authoritative && !this.paused && performance.now() - this.lastSnap > 3000 && this.whyT <= 0) { this.whyT = 3; this.ui.toast("Waiting for the host's device. Is it asleep, or on another app?", 'bad', 3); }
     me.moving = canMove && mag > 0.15;
     if (me.stamina <= 0) me.tired = true; else if (me.stamina > 0.3) me.tired = false;
     if (ctl.sprint && ctl.touch && (me.tired || (!me.moving && this.idleT > 0.6))) ctl.sprint = false;   // the RUN button unlatches when you stop or run dry
