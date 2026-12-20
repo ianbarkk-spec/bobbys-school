@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bobby's School</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="description" content="A first-person horror hide-and-seek game. Hide from Bobby, find the fuses, get out.">
+<meta name="theme-color" content="#07090d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Bobby's School">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" type="image/png" href="./icon-192.png">
+<link rel="stylesheet" href="./src/ui/style.css">
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="fx-vignette"></div>
+<div id="fx-grain"></div>
+<div id="peek"></div>
+<div id="fx-flash"></div>
+
+<div id="hud" class="hidden">
+  <div id="hud-tl">
+    <div id="lives" aria-label="Lives"></div>
+    <div id="mate" class="hidden"></div>
+  </div>
+  <div id="hud-tc">
+    <div id="banner" class="hidden"></div>
+    <div id="eye" class="hidden"><i></i></div>
+  </div>
+  <div id="hud-tr">
+    <div id="fuses" aria-label="Fuses"></div>
+    <button id="btn-pause" class="round" aria-label="Pause">II</button>
+  </div>
+  <div id="pings"></div>
+  <div id="toast" class="hidden"></div>
+  <div id="meters">
+    <div class="meter hidden" id="m-safe"><span>SAFE ROOM</span><div><i></i></div></div>
+    <div class="meter hidden" id="m-breath"><span>BREATH</span><div><i></i></div></div>
+    <div class="meter" id="m-stam"><div><i></i></div></div>
+  </div>
+  <div id="prompt" class="hidden"></div>
+</div>
+
+<div id="touch" class="hidden">
+  <div id="zone-left"></div>
+  <div id="zone-right"></div>
+  <div id="joy-base"><div id="joy-knob"></div></div>
+  <div id="pad">
+    <button id="btn-use" class="tb big">USE</button>
+    <button id="btn-sprint" class="tb">RUN</button>
+    <button id="btn-crouch" class="tb">DUCK</button>
+    <button id="btn-light" class="tb sm">LIGHT</button>
+    <button id="btn-swing" class="tb big bob">BAT</button>
+    <button id="btn-throw" class="tb bob">THROW</button>
+  </div>
+</div>
+
+<div id="screens">
+  <section id="s-load" class="screen show">
+    <h1 class="title">BOBBY'S<br>SCHOOL</h1>
+    <div class="bar"><i id="load-bar"></i></div>
+    <p id="load-text" class="dim">Waking up the school…</p>
+  </section>
+
+  <section id="s-menu" class="screen">
+    <h1 class="title">BOBBY'S<br>SCHOOL</h1>
+    <p class="tag">Hide. Find three fuses. Get out.</p>
+    <div class="col">
+      <button class="b primary" data-go="solo">Play solo</button>
+      <button class="b" data-go="coop">Co-op · 2 devices</button>
+      <button class="b" data-go="versus">Versus · 2 devices</button>
+      <div class="row">
+        <button class="b small" data-go="how">How to play</button>
+        <button class="b small" data-go="settings">Settings</button>
+      </div>
+    </div>
+    <p class="dim tiny" id="install-tip">For full screen on iPhone: Share → Add to Home Screen.</p>
+  </section>
+
+  <section id="s-multi" class="screen">
+    <h2 id="multi-title">Co-op</h2>
+    <p class="dim" id="multi-desc"></p>
+    <div id="role-pick" class="row hidden">
+      <button class="b small sel" data-role="runner">I hide</button>
+      <button class="b small" data-role="bobby">I am Bobby</button>
+    </div>
+    <div class="col">
+      <button class="b primary" data-go="host">Host a game</button>
+      <button class="b" data-go="join">Join a game</button>
+      <button class="b small" data-go="menu">Back</button>
+    </div>
+  </section>
+
+  <section id="s-host" class="screen">
+    <h2>Room code</h2>
+    <div id="room-code" class="code">·····</div>
+    <p id="host-status" class="dim">Opening room…</p>
+    <div class="col">
+      <button class="b primary" id="host-start" disabled>Start game</button>
+      <button class="b small" data-go="leave">Cancel</button>
+    </div>
+  </section>
+
+  <section id="s-join" class="screen">
+    <h2>Join a game</h2>
+    <p class="dim">Type the 5-letter code from the other device.</p>
+    <input id="join-code" maxlength="5" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" placeholder="CODE">
+    <p id="join-status" class="dim">&nbsp;</p>
+    <div class="col">
+      <button class="b primary" id="join-go">Join</button>
+      <button class="b small" data-go="leave">Back</button>
+    </div>
+  </section>
+
+  <section id="s-how" class="screen scroll">
+    <h2>How to play</h2>
+    <div class="how">
+      <p><b>You are locked in the school with Bobby.</b> Find <b>3 fuses</b> to power the exit in the lobby, then walk out. You have <b>3 lives</b>.</p>
+      <p><b>Move</b> with the left side of the screen. <b>Look</b> by dragging the right side. <b>USE</b> opens doors, picks up fuses and hides you.</p>
+      <p><b>RUN</b> is fast but loud and runs out. <b>DUCK</b> is slow and silent. Your <b>LIGHT</b> helps you see, and helps Bobby see you.</p>
+      <p><b>Bobby is frozen for the first 15 seconds.</b> After that he patrols, listens, and chases what he sees. He swings a bat up close and throws a dodgeball from a distance.</p>
+      <p><b>Hiding:</b> lockers, closets, cabinets, desks, stalls, vents, holes and rubble. If Bobby <b>saw you go in</b>, he will drag you out. If he did not, he cannot open it. You can only hold your breath for 30 seconds.</p>
+      <p><b>Safe rooms</b> glow green. Bobby cannot enter. You may stay 20 seconds, then they lock you out for 30.</p>
+      <p><b>Co-op:</b> fuses are shared. A teammate who loses all 3 lives can be brought back once by stepping into a safe room. Everyone still standing must reach the exit.</p>
+      <p><b>Versus:</b> one of you is Bobby, with the same rules.</p>
+      <p class="dim">Keyboard: WASD move, mouse look, E use, Shift run, C duck, F light, Esc pause. As Bobby: click to swing, Q or right-click to throw.</p>
+    </div>
+    <button class="b small" data-go="back">Back</button>
+  </section>
+
+  <section id="s-settings" class="screen scroll">
+    <h2>Settings</h2>
+    <div class="set">
+      <label>Volume <input type="range" id="set-volume" min="0" max="1" step="0.05"></label>
+      <label>Look sensitivity <input type="range" id="set-sens" min="0.3" max="2.5" step="0.1"></label>
+      <label>Control size <input type="range" id="set-size" min="0.7" max="1.5" step="0.05"></label>
+      <label>Graphics
+        <span class="seg" id="set-quality">
+          <button data-q="auto">Auto</button><button data-q="low">Low</button><button data-q="medium">Medium</button><button data-q="high">High</button>
+        </span>
+      </label>
+      <p class="dim tiny" id="quality-note"></p>
+    </div>
+    <button class="b small" data-go="back">Done</button>
+  </section>
+
+  <section id="s-pause" class="screen">
+    <h2>Paused</h2>
+    <p class="dim hidden" id="pause-note">The game keeps running for the other player.</p>
+    <div class="col">
+      <button class="b primary" data-go="resume">Resume</button>
+      <button class="b small" data-go="settings">Settings</button>
+      <button class="b small" data-go="how">How to play</button>
+      <button class="b small" data-go="quit">Quit to menu</button>
+    </div>
+  </section>
+
+  <section id="s-end" class="screen">
+    <h1 class="title" id="end-title">YOU ESCAPED</h1>
+    <p id="end-text" class="tag"></p>
+    <div class="col">
+      <button class="b primary" id="end-again">Play again</button>
+      <button class="b small" data-go="quit">Menu</button>
+    </div>
+  </section>
+
+  <section id="s-net" class="screen">
+    <h2 id="net-title">Connection lost</h2>
+    <p id="net-text" class="dim"></p>
+    <div class="col"><button class="b small" data-go="quit">Leave game</button></div>
+  </section>
+</div>
+
+<div id="rotate"><div><div class="phone"></div><p>Turn your device sideways</p></div></div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>
