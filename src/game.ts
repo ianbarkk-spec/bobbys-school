@@ -61,6 +61,7 @@ export class Game {
   private itemMeshes: THREE.Group[] = []; private decoyMeshes: THREE.Group[] = []; private debris = new Map<number, THREE.Group>();
   private scareT = 0; private scare = { x: 0, y: 0, z: 0, yaw: 0 }; private humT = 0; private humStep = 0; private scrapeT = 0;
   private warnSpot = -1; private blindT = 0; private nearBobby = 0;
+  private patchMeshes: THREE.Group[] = []; private mapT = 0;
   private blackT = 0; private croakT = 5; private hauntT = 45; private ghost!: BobbyModel; private ghostT = 0; private ghostState: any = null;
   onNote: (n: number) => void = () => {};
   private pendingEv: Ev[] = []; private snapT = 0; private poseT = 0;
@@ -100,6 +101,12 @@ export class Game {
     const ballGeo = new THREE.SphereGeometry(0.2, 10, 8), ballMat = new THREE.MeshLambertMaterial({ color: 0xd0301c, emissive: 0x300400 });
     for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(ballGeo, ballMat); b.visible = false; b.castShadow = true; this.balls.push(b); this.scene.add(b); }
     for (let i = 0; i < 6; i++) { const l = new THREE.PointLight(0xffffff, 0, 15, 1.5); this.scene.add(l); this.pool.push({ light: l, fix: -1, fade: 0 }); }
+    {
+      // versus: the patches Bobby collects. Only he can see them.
+      const mat = new THREE.MeshBasicMaterial({ color: 0xff5a1e, fog: false }), geo = new THREE.BoxGeometry(0.32, 0.03, 0.32);
+      const halo = new THREE.SpriteMaterial({ map: (this.world.fuses[0].children[3] as THREE.Sprite).material.map, color: 0xff4a1a, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+      for (let i = 0; i < C.PATCHES; i++) { const g = new THREE.Group(); const m = new THREE.Mesh(geo, mat); m.rotation.x = 0.5; g.add(m); const h = new THREE.Sprite(halo); h.scale.set(1.2, 1.2, 1); g.add(h); g.visible = false; this.patchMeshes.push(g); this.scene.add(g); }
+    }
     for (let i = 0; i < 3; i++) { const d = makeItemMesh('decoy', false); d.visible = false; this.decoyMeshes.push(d); this.scene.add(d); }
     this.menuSim = new Sim('solo', 1);
     this.menuSim.state.fusesGot = 1; this.menuSim.state.phase = 'play';
@@ -180,6 +187,13 @@ export class Game {
   /** Host only: a guest has left for good. Their character is out and the others play on. */
   dropPlayer(id: number) { if (this.running && this.cfg!.authoritative) { this.sim.removePlayer(id); this.handleEvents(this.sim.drainEvents()); } }
 
+  /** Versus: Bobby spends his patches. */
+  usePower(kind: 'warp' | 'haunt') {
+    const c = this.cfg; if (!c || !this.running || this.paused || c.role !== 'bobby') return;
+    if (c.authoritative) { if (!this.sim.bobbyPower(kind) && this.sim.state.bobby.charge >= C.POWER_COST) this.ui.toast('Nobody to reach right now. They may be in a safe room.', 'bad'); }
+    else c.net?.send({ t: 'power', k: kind });
+  }
+
   useItem(kind: ItemKind) {
     const c = this.cfg; if (!c || !this.running || this.paused || c.role === 'bobby') return;
     if (c.authoritative) this.sim.useItem(c.id, kind); else c.net?.send({ t: 'item', k: kind });
@@ -196,6 +210,7 @@ export class Game {
         else { this.sim.setPlayerPose(e.id, m.p); const p = s.players[e.id]; if (p) this.lerpP[e.id].push(now, p.x, p.y, p.z, p.yaw); }
       } else if (m.t === 'act') { if (e.bobby) this.sim.bobbyAct(m.k); else if (m.k === 'interact') this.sim.interact(e.id); }
       else if (m.t === 'item' && !e.bobby) this.sim.useItem(e.id, m.k);
+      else if (m.t === 'power' && e.bobby) this.sim.bobbyPower(m.k);
     } else if (m.t === 'snap') {
       Object.assign(this.sim.state, m.s as GameState);
       const now = performance.now() / 1000, s = this.sim.state;
@@ -298,7 +313,7 @@ export class Game {
     if (mine.tp !== me.tp) { me.tp = mine.tp; me.x = mine.x; me.z = mine.z; if (!bob) { me.yaw = mine.yaw; me.pitch = self!.st === 'hiding' ? this.map.spots[self!.spot].pitch : 0; } }
 
     for (const g of this.map.gaps) if (g.door) this.physics.setDoor(g.id, s.doors[g.id]);
-    for (const k of ctl.takeItems()) this.useItem(k);
+    for (const k of ctl.takeItems()) { if (bob) { if (k === 'soda') this.usePower('warp'); else if (k === 'decoy') this.usePower('haunt'); } else this.useItem(k); }
 
     // ----- camera
     const cam = this.camera;
@@ -396,6 +411,8 @@ export class Game {
     for (let i = s.players.length; i < this.playerModels.length; i++) this.playerModels[i].root.visible = false;
     // dodgeballs
     this.balls.forEach((m, i) => { const q = s.balls[i]; m.visible = !!q; if (q) { m.position.set(q.x, q.y, q.z); m.rotation.x += dt * 9; } });
+    // patches (Bobby's eyes only)
+    this.patchMeshes.forEach((m, i) => { const pi = s.patches[i]; m.visible = meBobby && pi !== undefined; if (m.visible) { const pl = this.map.itemPlaces[pi]; m.position.set(pl.x, pl.y + 0.35 + Math.sin(t * 2 + i) * 0.05, pl.z); m.rotation.y = t; } });
     // items, notes, alarm clocks, wreckage
     s.items.forEach((it, i) => { const m = this.itemMeshes[i]; if (!m) return; m.visible = !it.taken; if (m.visible) m.rotation.y = t * 1.2 + i; });
     s.notes.forEach((got, n) => { const m = w.notes[n]; if (m) { m.visible = this.running && !got; m.rotation.y = t * 0.8; } });
@@ -490,6 +507,11 @@ export class Game {
       ui.toggle('btn-swing', 'cool', s.bobby.meleeCd > 0); ui.toggle('btn-throw', 'cool', s.bobby.throwCd > 0);
       ui.toggle('btn-swing', 'ready', s.bobby.meleeCd <= 0);
       ui.meter('m-safe', 0, false); ui.meter('m-breath', 0, false);
+      ui.powers(s.bobby.charge, C.POWER_COST, s.bobby.charge >= C.POWER_COST && s.phase === 'play' && s.bobby.stun <= 0);
+      if ((this.mapT -= _dt) <= 0) {
+        this.mapT = 0.12;
+        ui.minimap(this.map.rooms, { x: me.x, z: me.z, yaw: me.yaw }, s.patches.map(i => this.map.itemPlaces[i]), s.reveal > 0 ? s.players.filter(q => q.st === 'active' || q.st === 'hiding') : null, s.reveal);
+      }
       ui.mate(s.players.length > 1 ? s.players.map((q, i) => `Hider ${i + 1}: <b>${q.st === 'down' ? 'caught' : q.lives}</b>`).join(' · ') : '');
       ui.toggle('btn-use', 'cool', tgt.label === 'Solid' || tgt.label === 'Wait');
       return;
@@ -610,6 +632,19 @@ export class Game {
         case 'doorBreak': { const g = this.map.gaps[e.id]; au.smash({ x: g.x, y: g.y + 1, z: g.z }); if (dist(this.me.x, this.me.z, g.x, g.z) < 10) this.shake = Math.max(this.shake, 0.35); break; }
         case 'heard': if (e.p === myId) ui.toast('He heard that.', 'bad', 1.8); break;
         case 'rage': if (!bob && e.n < C.FUSES) au.roar(bpos); break;
+        case 'patch': if (bob) { au.pickup(); if (e.n === C.POWER_COST) ui.toast('Power ready. WARP to appear near a hider, or HAUNT to mark them on your map.', 'good', 5); } break;
+        case 'warp':
+          if (bob) { ui.flash(); au.roar(); ui.toast('You are close to one of them. Dazed for a moment.', 'good'); }
+          else { this.blackT = 1.0; au.whisper(); au.roar({ x: e.x, y: s.bobby.y + 1.5, z: e.z }); ui.toast('Something just arrived. Close.', 'bad', 3); }
+          break;
+        case 'haunt':
+          if (bob) { au.giggle(); ui.toast('They are marked on your map for 20 seconds.', 'good', 4); }
+          else {
+            // a fright, not a hit: his face, the scream, and then he knows where you are
+            const cp = this.camera.position; this.scare = { x: cp.x, y: Math.max(cp.y, floorY(this.map, cp.x, cp.z) + 1.5), z: cp.z, yaw: this.camera.rotation.y }; this.scareT = 0.7; au.scare();
+            ui.toast('He knows where you are. 20 seconds.', 'bad', 4);
+          }
+          break;
         case 'end': {
           if (this.endShown) break;
           this.endShown = true;

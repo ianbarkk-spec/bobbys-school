@@ -27,6 +27,11 @@
   <div id="hud-tl">
     <div id="lives" aria-label="Lives"></div>
     <div id="mate" class="hidden"></div>
+    <div id="powers">
+      <button class="item" data-power="warp"><b>WARP</b></button>
+      <button class="item" data-power="haunt"><b>HAUNT</b></button>
+      <span id="charge">PATCHES 0/3</span>
+    </div>
     <div id="items">
       <button class="item hidden" data-item="soda"><b>SODA</b><i>1</i></button>
       <button class="item hidden" data-item="decoy"><b>CLOCK</b><i>1</i></button>
@@ -42,6 +47,7 @@
     <div id="fuses" aria-label="Fuses"></div>
     <button id="btn-pause" class="round" aria-label="Pause">II</button>
   </div>
+  <canvas id="minimap" width="340" height="284"></canvas>
   <div id="pings"></div>
   <div id="toast" class="hidden"></div>
   <div id="caption" class="hidden"></div>
@@ -140,8 +146,8 @@
       <p><b>Safe rooms</b> glow green. Bobby cannot enter. You may stay 20 seconds, then they lock you out for 30.</p>
       <p><b>Notes</b> tell you what happened here. Find all 6 for the true ending.</p>
       <p><b>Co-op (2 or 3 devices):</b> fuses are shared. A teammate who loses all 3 lives can be brought back once by stepping into a safe room. Everyone still standing must reach the exit.</p>
-      <p><b>Versus (2 or 3 devices):</b> one of you is Bobby, with the same rules. The others hide together.</p>
-      <p class="dim">Keyboard: WASD move, mouse look, E use, Shift run, C duck, F light, 1–4 items, Esc pause. As Bobby: click to swing, Q or right-click to throw, E to open or smash.</p>
+      <p><b>Versus (2 or 3 devices):</b> one of you is Bobby, with the same rules. The others hide together. Bobby has a map, and collects glowing <b>patches</b> from the floor. Three patches buy a power: <b>WARP</b> puts him somewhere near a hider (out of sight, and dazed for a moment), <b>HAUNT</b> gives every hider a fright and marks them on his map for 20 seconds.</p>
+      <p class="dim">Keyboard: WASD move, mouse look, E use, Shift run, C duck, F light, 1–4 items, Esc pause. As Bobby: click to swing, Q or right-click to throw, E to open or smash, 1 warp, 2 haunt.</p>
     </div>
     <button class="b small" data-go="back">Back</button>
   </section>

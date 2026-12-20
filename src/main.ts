@@ -71,6 +71,7 @@ ui.onSettings = s => {
 };
 controls.sens = ui.settings.sens;
 ui.onItem = k => controls.pushItem(k);
+ui.onPower = k => game?.usePower(k as 'warp' | 'haunt');
 
 // ------------------------------------------------------------------ starting and ending matches
 function startMatch(cfg: MatchCfg) { lastCfg = cfg; game.start(cfg); }

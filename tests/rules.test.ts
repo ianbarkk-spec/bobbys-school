@@ -562,3 +562,57 @@ describe('three players', () => {
     expect(sim.state.phase).toBe('lost');
   });
 });
+
+describe("versus: Bobby's powers", () => {
+  const charged = () => { const sim = started('versus', 9, { humanBobby: true }); sim.state.bobby.charge = C.POWER_COST; return sim; };
+  it('lays patches only in versus, and Bobby collects them by walking over them', () => {
+    expect(new Sim('solo', 1).state.patches.length).toBe(0);
+    const sim = started('versus', 9, { humanBobby: true });
+    expect(sim.state.patches.length).toBe(C.PATCHES);
+    const b = sim.state.bobby, pl = map.itemPlaces[sim.state.patches[0]];
+    sim.setBobbyPose({ x: pl.x, z: pl.z, yaw: 0, pitch: 0, tp: b.tp });
+    const evs = run(sim, 0.2);
+    expect(evs.some(e => e.e === 'patch')).toBe(true);
+    expect(b.charge).toBe(1);
+    expect(sim.state.patches.length).toBe(C.PATCHES);          // a new one appears somewhere else
+  });
+  it('needs enough patches before a power works', () => {
+    const sim = started('versus', 9, { humanBobby: true });
+    sim.state.bobby.charge = C.POWER_COST - 1;
+    expect(sim.bobbyPower('warp')).toBe(false);
+    expect(sim.bobbyPower('haunt')).toBe(false);
+    expect(new Sim('solo', 1).bobbyPower('haunt')).toBe(false);  // never for the computer's Bobby
+  });
+  it('warp puts Bobby near a hider, never in a safe room, and dazes him briefly', () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const sim = started('versus', seed, { humanBobby: true });
+      const p = put(sim, 0, 60, 18), b = sim.state.bobby;
+      b.charge = C.POWER_COST;
+      const tp = b.tp;
+      expect(sim.bobbyPower('warp')).toBe(true);
+      const d = dist(b.x, b.z, p.x, p.z);
+      expect(d).toBeGreaterThanOrEqual(C.WARP_NEAR - 0.01); expect(d).toBeLessThanOrEqual(C.WARP_FAR + 0.01);
+      expect(roomAt(map, b.x, b.z)!.safe).toBe(false);
+      expect(sim.navB.isWalkable(b.x, b.z)).toBe(true);
+      expect(b.tp).toBe(tp + 1); expect(b.charge).toBe(0);
+      expect(b.stun).toBeGreaterThanOrEqual(C.WARP_DAZE);
+      expect(p.lives).toBe(3);
+    }
+  });
+  it('will not warp to a hider who is in a safe room', () => {
+    const sim = charged();
+    const nurse = room("Nurse's Office");
+    put(sim, 0, nurse.x0 + 4, nurse.z0 + 4); sim.step(DT);
+    expect(sim.bobbyPower('warp')).toBe(false);
+    expect(sim.state.bobby.charge).toBe(C.POWER_COST);
+  });
+  it('haunt marks the hiders on his map for 20 seconds and costs no lives', () => {
+    const sim = charged();
+    expect(sim.bobbyPower('haunt')).toBe(true);
+    expect(sim.drainEvents().some(e => e.e === 'haunt')).toBe(true);
+    expect(sim.state.reveal).toBe(C.REVEAL); expect(C.REVEAL).toBe(20);
+    run(sim, 19); expect(sim.state.reveal).toBeGreaterThan(0);
+    run(sim, 1.5); expect(sim.state.reveal).toBe(0);
+    expect(sim.state.players[0].lives).toBe(3);
+  });
+});

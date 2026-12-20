@@ -348,3 +348,11 @@ Known limits:
 - **Sound on iPad and iPhone.** Audio is unlocked on every kind of tap, resumed after the app is backgrounded,
   and a silent media track keeps the mute switch from silencing it. Settings has a Test sound button, and the
   menu has a low drone so it is obvious at once whether sound works.
+- **Versus: Bobby's powers.** Eight glowing patches lie around the school, visible only to the Bobby player, who
+  also has a map of the building. Walking over a patch collects it; a new one appears elsewhere. Three patches buy
+  one power. **Warp** moves him to a spot 9 to 14 m from a random hider who is not in a safe room, out of their
+  sight where possible, and dazes him for 1.5 seconds; the hiders' lights cut out and they are told something has
+  arrived. **Haunt** shows every hider the jump scare (no life lost) and marks them on Bobby's map for 20 seconds.
+  The hiding rule is unchanged: knowing where someone is does not let him open a spot he did not see used.
+- **Touch controls rebuilt** on touch events after a report that an iPad player could not move. Adding `?debug`
+  to the address shows a line of input diagnostics.

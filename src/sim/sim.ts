@@ -1,7 +1,7 @@
 // The rules of the game. Runs in solo play, on the multiplayer host, and in the tests.
 // No graphics and no browser APIs in here.
 import { Rect, Rng, V2, angDiff, dist, fwdX, fwdZ, inRect, segHitsRect, yawTo } from './geom';
-import { Gap, HideSpot, Room, SchoolMap, floorY, gapRect, getMap, roomAt } from './map';
+import { Gap, HideSpot, Room, SchoolMap, floorY, gapRect, getMap, roomAt, roomFloorY as roomFloorYAt } from './map';
 import { NavMesh } from './nav';
 import { BobbyState, C, Ev, GameState, ITEM_KINDS, ItemKind, Mode, PlayerState } from './state';
 import { BobbyBrain } from './ai';
@@ -70,7 +70,7 @@ export class Sim {
     const bp = this.navB.nearest(best.x, best.z);
     const bobby: BobbyState = {
       x: bp.x, y: floorY(this.map, bp.x, bp.z), z: bp.z, yaw: 0, pitch: 0, st: 'frozen', act: '', actT: 0, actArg: -1,
-      stun: 0, meleeCd: 0, throwCd: 0, smashCd: 0, duck: false, moving: false, run: false, human, alert: 0, tp: 0,
+      stun: 0, meleeCd: 0, throwCd: 0, smashCd: 0, charge: 0, duck: false, moving: false, run: false, human, alert: 0, tp: 0,
     };
     this.lastBobbyOk = { x: bp.x, z: bp.z };
     this.state = {
@@ -79,9 +79,10 @@ export class Sim {
       doorsBroken: this.map.gaps.map(() => false),
       spots: this.map.spots.map(() => ({ occ: -1, seen: false, lock: 0, broken: false })),
       fuses: this.placeFuses(), fusesGot: 0, paused: false,
-      items: [], notes: this.map.notePlaces.map(() => false), decoys: [],
+      items: [], notes: this.map.notePlaces.map(() => false), decoys: [], patches: [], reveal: 0,
     };
     this.state.items = this.placeItems();
+    if (human) for (let i = 0; i < C.PATCHES; i++) this.addPatch();
     if (!human) this.brain = new BobbyBrain(this);
   }
 
@@ -115,6 +116,48 @@ export class Sim {
       }
     }
     return out;
+  }
+
+  /** Versus: lay a patch somewhere Bobby is not, where nothing else is lying. */
+  private addPatch() {
+    const s = this.state, b = s.bobby;
+    for (let tries = 0; tries < 80; tries++) {
+      const i = this.rng.int(this.map.itemPlaces.length), pl = this.map.itemPlaces[i];
+      if (s.patches.includes(i) || s.items.some(it => it.place === i && !it.taken)) continue;
+      if (dist(pl.x, pl.z, b.x, b.z) < 15 && tries < 60) continue;
+      s.patches.push(i); return;
+    }
+  }
+
+  /**
+   * Versus: a human Bobby spends patches on a power.
+   * warp: he appears near a hider, out of their sight where possible, and is dazed for a moment.
+   * haunt: every hider gets a fright, and they are marked on his map for 20 seconds.
+   */
+  bobbyPower(kind: 'warp' | 'haunt'): boolean {
+    const s = this.state, b = s.bobby;
+    if (!b.human || s.phase !== 'play' || b.stun > 0 || b.act || b.charge < C.POWER_COST) return false;
+    if (kind === 'haunt') { b.charge -= C.POWER_COST; s.reveal = C.REVEAL; this.events.push({ e: 'haunt' }); return true; }
+    const targets = s.players.filter(p => (p.st === 'active' || p.st === 'hiding') && p.inSafe < 0);
+    if (!targets.length) return false;
+    const t = this.rng.pick(targets);
+    let best: V2 | null = null, bestScore = -1;
+    for (let i = 0; i < 60; i++) {
+      const a = this.rng.range(0, Math.PI * 2), r = this.rng.range(C.WARP_NEAR, C.WARP_FAR);
+      const x = t.x + Math.cos(a) * r, z = t.z + Math.sin(a) * r, room = roomAt(this.map, x, z);
+      if (!room || room.safe || room.kind === 'exit' || !this.navB.isWalkable(x, z) || Math.abs(roomFloorYAt(room, x, z) - t.y) > 1) continue;
+      const walk = this.navB.pathLength(x, z, t.x, t.z);
+      if (walk > 45) continue;                                    // near in a straight line but a long way round is no use to him
+      const score = (this.losClear(x, z, t.x, t.z) ? 0 : 10) + this.rng.next();   // out of sight is better: he should not pop up in their face
+      if (score > bestScore) { bestScore = score; best = { x, z }; }
+    }
+    if (!best) return false;
+    b.charge -= C.POWER_COST;
+    b.x = best.x; b.z = best.z; b.y = floorY(this.map, b.x, b.z); b.yaw = yawTo(t.x - b.x, t.z - b.z); b.tp++;
+    b.stun = Math.max(b.stun, C.WARP_DAZE);
+    this.lastBobbyOk = { x: b.x, z: b.z };
+    this.events.push({ e: 'warp', x: b.x, z: b.z, p: t.id });
+    return true;
   }
 
   // ------------------------------------------------------------------ queries
@@ -525,6 +568,7 @@ export class Sim {
     if (b.meleeCd > 0) b.meleeCd = Math.max(0, b.meleeCd - dt);
     if (b.throwCd > 0) b.throwCd = Math.max(0, b.throwCd - dt);
     if (b.smashCd > 0) b.smashCd = Math.max(0, b.smashCd - dt);
+    if (s.reveal > 0) s.reveal = Math.max(0, s.reveal - dt);
     if (s.phase === 'head') { b.st = 'frozen'; b.moving = false; b.alert = 0; }
     else if (b.stun > 0) { b.stun = Math.max(0, b.stun - dt); b.st = 'stunned'; b.moving = false; b.act = ''; }
     else {
@@ -543,6 +587,13 @@ export class Sim {
   private stepHumanBobby() {
     const b = this.state.bobby, m = this.map;
     b.st = b.moving ? (b.run ? 'chase' : 'patrol') : 'listen';
+    const st = this.state;
+    for (let i = st.patches.length - 1; i >= 0; i--) {
+      const pl = m.itemPlaces[st.patches[i]];
+      if (dist(b.x, b.z, pl.x, pl.z) > 1.3 || Math.abs(pl.y - b.y) > 1.5 || b.charge >= C.MAX_CHARGE) continue;
+      st.patches.splice(i, 1); b.charge++; this.addPatch();
+      this.events.push({ e: 'patch', n: b.charge });
+    }
     const r = roomAt(m, b.x, b.z);
     if (r && (r.safe || r.kind === 'exit')) {
       b.x = this.lastBobbyOk.x; b.z = this.lastBobbyOk.z; b.tp++;   // Bobby can never be inside a safe room

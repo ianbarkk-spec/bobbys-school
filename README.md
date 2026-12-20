@@ -49,6 +49,9 @@ before you lose your three lives.
   reach the exit. The team loses when everyone is down at once.
 - **Versus (2 or 3 devices):** one player is Bobby in first person, with the same rules (15 second freeze,
   cannot enter safe rooms, can only open a hiding spot he saw used). The others hide as a team.
+  Bobby has a map and collects glowing patches from the floor. Three patches buy a power: WARP (appear near a
+  hider, out of sight, briefly dazed) or HAUNT (a jump scare for every hider, and they show on his map for 20
+  seconds).
 
 ### Playing on several devices
 

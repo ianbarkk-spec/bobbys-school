@@ -16,6 +16,7 @@ export const C = {
   SEE_LIT: 18, SEE_DARK: 8, FOV: 0.96, HUMAN_FOV: 0.85, HUMAN_SEE_LIT: 22, HUMAN_SEE_DARK: 10,
   REACH: 2.0, FUSES: 3, OPEN_TIME: 1.1, SEARCH_TIME: 20,
   SMASH_WINDUP: 2.2, SMASH_RECOVER: 1.2, SMASH_CD: 22, RAGE_SPEED: 0.25,
+  PATCHES: 8, POWER_COST: 3, MAX_CHARGE: 6, REVEAL: 20, WARP_NEAR: 9, WARP_FAR: 14, WARP_DAZE: 1.5,
   ITEMS: 11, MAX_CARRY: 2, BOOST: 8, FLASH_RANGE: 8, FLASH_STUN: 3.5, DECOY_DELAY: 1.5, DECOY_TIME: 8, NOISE_DECOY: 18, DECOY_THROW: 7, NOTES: 6,
   PLAYER_H: 1.7, BOBBY_H: 2.6,
 };
@@ -47,6 +48,7 @@ export interface BobbyState {
   act: '' | 'swing' | 'throw' | 'open' | 'smash'; actT: number; actArg: number;
   stun: number; meleeCd: number; throwCd: number; smashCd: number;
   duck: boolean; moving: boolean; run: boolean; human: boolean; alert: number; tp: number;
+  charge: number;     // versus: patches a human Bobby has collected towards a power
 }
 
 export interface Ball { id: number; x: number; y: number; z: number; vx: number; vy: number; vz: number; d: number }
@@ -61,6 +63,8 @@ export interface GameState {
   items: { place: number; kind: ItemKind; taken: boolean }[];
   notes: boolean[];           // story notes found (shared by the team)
   decoys: Decoy[];
+  patches: number[];          // versus: item places where a patch lies for Bobby to collect
+  reveal: number;             // versus: seconds the hiders stay marked on Bobby's map
   spots: SpotState[];
   fuses: { place: number; taken: boolean }[];
   fusesGot: number;
@@ -96,4 +100,7 @@ export type Ev =
   | { e: 'doorBreak'; id: number }
   | { e: 'heard'; p: number }
   | { e: 'rage'; n: number }
+  | { e: 'patch'; n: number }
+  | { e: 'warp'; x: number; z: number; p: number }
+  | { e: 'haunt' }
   | { e: 'end'; won: boolean; notes: number };

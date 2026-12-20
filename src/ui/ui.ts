@@ -20,6 +20,8 @@ export class UI {
   onCommand: (cmd: string) => void = () => {};
   onSettings: (s: Settings) => void = () => {};
   onItem: (kind: string) => void = () => {};
+  onPower: (kind: string) => void = () => {};
+  private mapBg: HTMLCanvasElement | null = null;
   current = 'load';
   private back: string[] = [];
   private toastTimer = 0;
@@ -47,6 +49,7 @@ export class UI {
     $('fx-grain').style.backgroundImage = `url(${c.toDataURL()})`;
     if ((navigator as any).standalone || matchMedia('(display-mode: standalone)').matches || !/iPhone|iPad|iPod/.test(navigator.userAgent)) $('install-tip').classList.add('hidden');
     document.querySelectorAll<HTMLElement>('[data-item]').forEach(el => press(el, () => this.onItem(el.dataset.item!)));
+    document.querySelectorAll<HTMLElement>('[data-power]').forEach(el => press(el, () => this.onPower(el.dataset.power!)));
     // lives and fuses
     $('lives').innerHTML = '<i></i><i></i><i></i>'; $('fuses').innerHTML = '<i></i><i></i><i></i>';
   }
@@ -121,6 +124,37 @@ export class UI {
     if (!this.set('noise', level)) return;
     $('noise').classList.toggle('loud', level >= 3);
     $('noise').querySelectorAll('i').forEach((el, i) => el.classList.toggle('on', i < level));
+  }
+
+  /** Versus, Bobby only: how many patches he holds and whether a power can be used. */
+  powers(charge: number, cost: number, usable: boolean) {
+    if (this.set('charge', charge)) $('charge').textContent = `PATCHES ${Math.min(charge, cost)}/${cost}` + (charge > cost ? ` +${charge - cost}` : '');
+    if (this.set('powerReady', usable)) document.querySelectorAll('[data-power]').forEach(el => { el.classList.toggle('ready', usable); el.classList.toggle('cool', !usable); });
+  }
+  /** Versus, Bobby only: a plan of the school with his position, the patches, and (while marked) the hiders. */
+  minimap(rooms: { x0: number; z0: number; x1: number; z1: number; safe: boolean; kind: string }[], me: { x: number; z: number; yaw: number }, patches: { x: number; z: number }[], hiders: { x: number; z: number }[] | null, secs: number) {
+    const cv = $('minimap') as HTMLCanvasElement, W = cv.width, H = cv.height, k = W / 114, ox = 1, oz = 23;
+    const X = (x: number) => (x + ox) * k, Z = (z: number) => (z + oz) * k;
+    if (!this.mapBg) {
+      const bg = (this.mapBg = document.createElement('canvas')); bg.width = W; bg.height = H;
+      const g = bg.getContext('2d')!;
+      for (const r of rooms) {
+        g.fillStyle = r.safe ? 'rgba(57,255,136,.28)' : r.kind === 'hall' || r.kind === 'tunnel' || r.kind === 'stair' ? 'rgba(232,226,208,.2)' : r.kind === 'exit' ? 'rgba(255,60,30,.4)' : 'rgba(232,226,208,.09)';
+        g.fillRect(X(r.x0), Z(r.z0), (r.x1 - r.x0) * k, (r.z1 - r.z0) * k);
+        g.strokeStyle = 'rgba(232,226,208,.35)'; g.lineWidth = 1; g.strokeRect(X(r.x0) + 0.5, Z(r.z0) + 0.5, (r.x1 - r.x0) * k, (r.z1 - r.z0) * k);
+      }
+    }
+    const g = cv.getContext('2d')!;
+    g.clearRect(0, 0, W, H); g.drawImage(this.mapBg, 0, 0);
+    g.fillStyle = '#ff7a1a'; for (const p of patches) g.fillRect(X(p.x) - 3, Z(p.z) - 3, 6, 6);
+    if (hiders) {
+      const pulse = 6 + Math.sin(performance.now() / 120) * 3;
+      for (const h of hiders) { g.fillStyle = '#ffffff'; g.beginPath(); g.arc(X(h.x), Z(h.z), 5, 0, 7); g.fill(); g.strokeStyle = '#ff2a1a'; g.lineWidth = 3; g.beginPath(); g.arc(X(h.x), Z(h.z), 5 + pulse, 0, 7); g.stroke(); }
+      g.fillStyle = '#ff2a1a'; g.font = 'bold 22px sans-serif'; g.fillText(`MARKED ${Math.ceil(secs)}s`, 8, H - 10);
+    }
+    // Bobby: an arrow pointing the way he faces
+    g.save(); g.translate(X(me.x), Z(me.z)); g.rotate(-me.yaw);
+    g.fillStyle = '#ffd23a'; g.beginPath(); g.moveTo(0, -11); g.lineTo(7, 8); g.lineTo(0, 4); g.lineTo(-7, 8); g.closePath(); g.fill(); g.restore();
   }
 
   toast(msg: string, kind: '' | 'bad' | 'good' = '', secs = 3.2) {
