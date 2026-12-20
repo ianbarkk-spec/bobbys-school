@@ -3,19 +3,25 @@
 import * as THREE from 'three';
 import { GameAudio } from './audio/audio';
 import { Controls } from './input/controls';
-import { Lerper, Link } from './net/net';
+import { Lerper } from './net/net';
 import { BobbyModel, PlayerModel } from './render/chars';
 import { clamp, dist, fwdX, fwdZ } from './sim/geom';
 import { SchoolMap, floorY, roomAt } from './sim/map';
 import { Sim, Target } from './sim/sim';
-import { C, Ev, GameState, Mode } from './sim/state';
+import { C, Ev, GameState, ITEM_KINDS, ItemKind, Mode } from './sim/state';
+import { INTRO, NOTES } from './story';
 import { Quality, UI } from './ui/ui';
-import { World, buildWorld } from './world/build';
+import { World, buildWorld, makeDebris, makeItemMesh } from './world/build';
 import { Physics } from './world/physics';
 
+/** How this device talks to the others. The host passes a guest number; a guest always talks to the host. */
+export interface Net { send(msg: unknown, slot?: number): void }
+export interface Entity { bobby: boolean; id: number }
 export interface MatchCfg {
-  mode: Mode; seed: number; role: 'runner' | 'bobby'; id: number;
-  authoritative: boolean; link: Link | null; state?: GameState;
+  mode: Mode; seed: number; role: 'runner' | 'bobby'; id: number; players: number;
+  authoritative: boolean; net: Net | null; state?: GameState;
+  /** Host only: which character each guest device controls. */
+  slotEntity?: (slot: number) => Entity;
 }
 
 const QUALITY = {
@@ -51,7 +57,11 @@ export class Game {
   private me = { x: 0, z: 0, yaw: 0, pitch: 0, tp: 0, stamina: 1, light: true, eye: 1.62, bob: 0, stepD: 0, moving: false, sprint: false, tired: false };
   private idleT = 0;
   private shake = 0; private fovKick = 0;
-  private lerpB = new Lerper(); private lerpP = [new Lerper(), new Lerper()];
+  private lerpB = new Lerper(); private lerpP = [new Lerper(), new Lerper(), new Lerper()];
+  private itemMeshes: THREE.Group[] = []; private decoyMeshes: THREE.Group[] = []; private debris = new Map<number, THREE.Group>();
+  private scareT = 0; private scare = { x: 0, y: 0, z: 0, yaw: 0 }; private humT = 0; private humStep = 0; private scrapeT = 0;
+  private warnSpot = -1; private blindT = 0; private nearBobby = 0;
+  onNote: (n: number) => void = () => {};
   private pendingEv: Ev[] = []; private snapT = 0; private poseT = 0;
   private prevPos: { x: number; z: number }[] = [];
   private powerFx = 0; private dipT = 8; private dip = 0;
@@ -59,6 +69,7 @@ export class Game {
   private endShown = false; private hidingNow = false;
   private menuSim!: Sim;
   onEnd: (won: boolean) => void = () => {};
+  endNotes = 0;
 
   constructor(readonly canvas: HTMLCanvasElement, readonly map: SchoolMap, readonly physics: Physics,
     readonly ui: UI, readonly audio: GameAudio, readonly controls: Controls) {
@@ -82,10 +93,11 @@ export class Game {
     this.scene.add(this.world.root);
     this.bobbyModel = new BobbyModel(this.world.textures.fur);
     this.scene.add(this.bobbyModel.root);
-    for (const c of [0x2f6fd0, 0x2fa05a]) { const m = new PlayerModel(c); this.playerModels.push(m); this.scene.add(m.root); }
+    for (const c of [0x2f6fd0, 0x2fa05a, 0xc9a227]) { const m = new PlayerModel(c); this.playerModels.push(m); this.scene.add(m.root); }
     const ballGeo = new THREE.SphereGeometry(0.2, 10, 8), ballMat = new THREE.MeshLambertMaterial({ color: 0xd0301c, emissive: 0x300400 });
     for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(ballGeo, ballMat); b.visible = false; b.castShadow = true; this.balls.push(b); this.scene.add(b); }
     for (let i = 0; i < 6; i++) { const l = new THREE.PointLight(0xffffff, 0, 15, 1.5); this.scene.add(l); this.pool.push({ light: l, fix: -1, fade: 0 }); }
+    for (let i = 0; i < 3; i++) { const d = makeItemMesh('decoy', false); d.visible = false; this.decoyMeshes.push(d); this.scene.add(d); }
     this.menuSim = new Sim('solo', 1);
     this.menuSim.state.fusesGot = 1; this.menuSim.state.phase = 'play';
     Object.assign(this.menuSim.state.bobby, { x: 47, z: 18, y: 0, yaw: Math.PI / 2, st: 'listen' });
@@ -120,7 +132,7 @@ export class Game {
   // ------------------------------------------------------------------ match lifecycle
   start(cfg: MatchCfg) {
     this.cfg = cfg;
-    this.sim = new Sim(cfg.mode, cfg.seed, { humanBobby: cfg.mode === 'versus' });
+    this.sim = new Sim(cfg.mode, cfg.seed, { humanBobby: cfg.mode === 'versus', players: cfg.players });
     if (cfg.state) Object.assign(this.sim.state, cfg.state);
     const s = this.sim.state, bob = cfg.role === 'bobby';
     const src = bob ? s.bobby : s.players[cfg.id];
@@ -128,7 +140,13 @@ export class Game {
     this.physics.setShape(bob);
     this.prevPos = s.players.map(p => ({ x: p.x, z: p.z }));
     this.pendingEv = []; this.endShown = false; this.shake = 0; this.powerFx = 0; this.hintT = 0; this.hints.clear();
-    this.lerpB = new Lerper(); this.lerpP = [new Lerper(), new Lerper()];
+    this.lerpB = new Lerper(); this.lerpP = [new Lerper(), new Lerper(), new Lerper()];
+    this.scareT = 0; this.warnSpot = -1; this.blindT = 0; this.bobbyModel.scare = 0;
+    for (const m of this.itemMeshes) this.world.root.remove(m);
+    this.itemMeshes = s.items.map(it => { const m = makeItemMesh(it.kind); const pl = this.map.itemPlaces[it.place]; m.position.set(pl.x, pl.y + 0.45, pl.z); this.world.root.add(m); return m; });
+    for (const d of this.debris.values()) this.world.root.remove(d);
+    this.debris.clear();
+    for (const d of this.world.doors) (d.pivot.children[0] as THREE.Mesh).rotation.x = 0;
     this.running = true; this.paused = false;
     this.controls.sprint = false; this.controls.crouch = false;
     this.controls.setEnabled(true);
@@ -146,38 +164,44 @@ export class Game {
     if (!this.running) return;
     this.paused = p;
     this.controls.setEnabled(!p);
-    if (this.cfg!.authoritative && !this.cfg!.link) this.sim.state.paused = p;
+    if (this.cfg!.authoritative && !this.cfg!.net) this.sim.state.paused = p;
   }
   /** Host only: freeze or resume the match (used while the other device is disconnected). */
   setFrozen(f: boolean) { if (this.running && this.cfg!.authoritative) this.sim.state.paused = f; }
   /** Host only: send the whole match to a guest that has just (re)joined. */
-  welcome() {
-    const c = this.cfg!;
-    c.link?.send({ t: 'welcome', mode: c.mode, seed: c.seed, role: c.mode === 'versus' ? (c.role === 'bobby' ? 'runner' : 'bobby') : 'runner', id: c.mode === 'coop' ? 1 : 0, state: this.sim.state });
+  welcome(slot: number) {
+    const c = this.cfg!, e = c.slotEntity!(slot);
+    c.net?.send({ t: 'welcome', mode: c.mode, seed: c.seed, players: c.players, role: e.bobby ? 'bobby' : 'runner', id: e.id, state: this.sim.state }, slot);
+  }
+  /** Host only: a guest has left for good. Their character is out and the others play on. */
+  dropPlayer(id: number) { if (this.running && this.cfg!.authoritative) { this.sim.removePlayer(id); this.handleEvents(this.sim.drainEvents()); } }
+
+  useItem(kind: ItemKind) {
+    const c = this.cfg; if (!c || !this.running || this.paused || c.role === 'bobby') return;
+    if (c.authoritative) this.sim.useItem(c.id, kind); else c.net?.send({ t: 'item', k: kind });
   }
 
-  /** A message from the other device. */
-  onNet(m: any) {
+  /** A message from another device. On the host, slot says which guest sent it. */
+  onNet(m: any, slot = 0) {
     const c = this.cfg; if (!c || !this.running) return;
     if (c.authoritative) {
-      const guestBobby = c.mode === 'versus' && c.role === 'runner';
-      if (m.t === 'pose') { if (guestBobby) this.sim.setBobbyPose(m.p); else this.sim.setPlayerPose(c.mode === 'coop' ? 1 : 0, m.p); this.pushRemote(guestBobby); }
-      else if (m.t === 'act') { if (guestBobby) this.sim.bobbyAct(m.k); else if (m.k === 'interact') this.sim.interact(c.mode === 'coop' ? 1 : 0); }
+      const e = c.slotEntity!(slot);
+      if (m.t === 'pose') {
+        const now = performance.now() / 1000, s = this.sim.state;
+        if (e.bobby) { this.sim.setBobbyPose(m.p); this.lerpB.push(now, s.bobby.x, s.bobby.y, s.bobby.z, s.bobby.yaw); }
+        else { this.sim.setPlayerPose(e.id, m.p); const p = s.players[e.id]; if (p) this.lerpP[e.id].push(now, p.x, p.y, p.z, p.yaw); }
+      } else if (m.t === 'act') { if (e.bobby) this.sim.bobbyAct(m.k); else if (m.k === 'interact') this.sim.interact(e.id); }
+      else if (m.t === 'item' && !e.bobby) this.sim.useItem(e.id, m.k);
     } else if (m.t === 'snap') {
-      const mine = c.role === 'bobby' ? null : this.sim.state.players[c.id];
       Object.assign(this.sim.state, m.s as GameState);
-      void mine;
       const now = performance.now() / 1000, s = this.sim.state;
       this.lerpB.push(now, s.bobby.x, s.bobby.y, s.bobby.z, s.bobby.yaw);
       s.players.forEach((p, i) => this.lerpP[i].push(now, p.x, p.y, p.z, p.yaw));
       this.handleEvents(m.ev as Ev[]);
     }
   }
-  private pushRemote(bobby: boolean) {
-    const now = performance.now() / 1000, s = this.sim.state;
-    if (bobby) this.lerpB.push(now, s.bobby.x, s.bobby.y, s.bobby.z, s.bobby.yaw);
-    else { const i = this.cfg!.mode === 'coop' ? 1 : 0, p = s.players[i]; this.lerpP[i].push(now, p.x, p.y, p.z, p.yaw); }
-  }
+  /** Is Bobby driven by another device (so his position arrives over the network)? */
+  private get netBobby() { const c = this.cfg; return !!c && (!c.authoritative || (c.mode === 'versus' && c.role === 'runner')); }
 
   // ------------------------------------------------------------------ frame
   frame(tms: number) {
@@ -206,8 +230,9 @@ export class Game {
     me.yaw -= ldx; me.pitch = clamp(me.pitch - ldy, -1.2, 1.2);
     if (hiding) {
       const sp = this.map.spots[self!.spot];
+      me.pitch = clamp(me.pitch, sp.pitch - 0.35, sp.pitch + 0.35);
       let d = (me.yaw - sp.yaw) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2;
-      me.yaw = sp.yaw + clamp(d, -0.6, 0.6); me.pitch = clamp(me.pitch, -0.35, 0.35);
+      me.yaw = sp.yaw + clamp(d, -0.6, 0.6);
     }
 
     // ----- input: moving
@@ -220,8 +245,10 @@ export class Game {
     this.idleT = me.moving ? 0 : this.idleT + dt;
     me.sprint = me.moving && ctl.sprint && !ctl.crouch && !me.tired;
     const crouch = !bob && ctl.crouch;
-    const speed = bob ? (me.sprint ? C.B_HUMAN_RUN : C.B_HUMAN_WALK) : crouch ? C.CROUCH : me.sprint ? C.SPRINT : C.WALK;
-    if (me.sprint) me.stamina = Math.max(0, me.stamina - dt / (bob ? 6 : C.STAMINA));
+    const boost = !!self && self.boost > 0;
+    const speed = bob ? (me.sprint ? C.B_HUMAN_RUN : C.B_HUMAN_WALK) + s.fusesGot * C.RAGE_SPEED : crouch ? C.CROUCH : me.sprint ? C.SPRINT * (boost ? 1.12 : 1) : C.WALK;
+    if (boost) me.stamina = 1;
+    else if (me.sprint) me.stamina = Math.max(0, me.stamina - dt / (bob ? 6 : C.STAMINA));
     else me.stamina = Math.min(1, me.stamina + dt / (me.moving ? 9 : 5));
     if (me.moving) {
       const fx = fwdX(me.yaw), fz = fwdZ(me.yaw), rx = -fz, rz = fx;
@@ -244,17 +271,17 @@ export class Game {
       const k = bob ? (a === 'interact' ? 'use' : a) : a;
       if (!bob && k !== 'interact') continue;
       if (c.authoritative) { if (bob) this.sim.bobbyAct(k as any); else this.sim.interact(c.id); }
-      else c.link?.send({ t: 'act', k });
+      else c.net?.send({ t: 'act', k });
     }
     if (c.authoritative) {
       if (bob) this.sim.setBobbyPose(pose); else this.sim.setPlayerPose(c.id, pose);
       this.sim.trackVelocity(dt, this.prevPos);
       this.sim.step(dt);
       const ev = this.sim.drainEvents();
-      if (ev.length) { this.handleEvents(ev); if (c.link) this.pendingEv.push(...ev); }
-      if (c.link && (this.snapT -= dt) <= 0) { this.snapT = 1 / 15; c.link.send({ t: 'snap', s, ev: this.pendingEv }); this.pendingEv = []; }
+      if (ev.length) { this.handleEvents(ev); if (c.net) this.pendingEv.push(...ev); }
+      if (c.net && (this.snapT -= dt) <= 0) { this.snapT = 1 / 15; c.net.send({ t: 'snap', s, ev: this.pendingEv }); this.pendingEv = []; }
     } else {
-      if ((this.poseT -= dt) <= 0) { this.poseT = 1 / 20; c.link?.send({ t: 'pose', p: pose }); }
+      if ((this.poseT -= dt) <= 0) { this.poseT = 1 / 20; c.net?.send({ t: 'pose', p: pose }); }
       // the mirror of our own character should not lag behind what we just did
       const mine = bob ? s.bobby : s.players[c.id];
       if (mine.tp === me.tp && (bob || (mine as any).st === 'active')) { mine.x = me.x; mine.z = me.z; mine.yaw = me.yaw; }
@@ -262,20 +289,30 @@ export class Game {
 
     // ----- the rules may have moved us (respawn, hiding, pushed out of a safe room)
     const mine = bob ? s.bobby : s.players[c.id];
-    if (mine.tp !== me.tp) { me.tp = mine.tp; me.x = mine.x; me.z = mine.z; if (!bob) { me.yaw = mine.yaw; me.pitch = 0; } }
+    if (mine.tp !== me.tp) { me.tp = mine.tp; me.x = mine.x; me.z = mine.z; if (!bob) { me.yaw = mine.yaw; me.pitch = self!.st === 'hiding' ? this.map.spots[self!.spot].pitch : 0; } }
 
     for (const g of this.map.gaps) if (g.door) this.physics.setDoor(g.id, s.doors[g.id]);
+    for (const k of ctl.takeItems()) this.useItem(k);
 
     // ----- camera
     const cam = this.camera;
     let cx = me.x, cz = me.z, cy: number, yaw = me.yaw, pitch = me.pitch;
     if (bob) { me.eye += ((s.bobby.duck ? 1.7 : 2.3) - me.eye) * Math.min(1, dt * 8); cy = floorY(this.map, cx, cz) + me.eye; }
-    else if (self!.st === 'hiding') { const sp = this.map.spots[self!.spot]; cx = sp.x; cz = sp.z; cy = sp.y + sp.camH; }
-    else if (self!.st === 'down' && s.players.length > 1) {
-      const o = 1 - c.id, L = this.lerpP[o], mate = s.players[o];
-      const live = c.authoritative ? mate : L;
-      cx = live.x; cz = live.z; cy = mate.y + (mate.crouch ? 0.95 : 1.62); yaw = live.yaw; pitch = mate.pitch;
+    else if (self!.st === 'hiding') {
+      const sp = this.map.spots[self!.spot], l = Math.hypot(sp.ax - sp.x, sp.az - sp.z) || 1;
+      cx = sp.x + (sp.ax - sp.x) / l * sp.peek; cz = sp.z + (sp.az - sp.z) / l * sp.peek; cy = sp.y + sp.camH;
+    }
+    else if (self!.st === 'down' && s.players.some(q => q.st === 'active' || q.st === 'hiding')) {
+      // watch through the eyes of a teammate who is still in the game
+      const mate = s.players.find(q => q.st === 'active') ?? s.players.find(q => q.st === 'hiding')!, L = this.lerpP[mate.id];
+      cx = L.x; cz = L.z; cy = mate.y + (mate.crouch ? 0.95 : 1.62); yaw = L.yaw; pitch = mate.pitch;
     } else { me.eye += ((crouch ? 0.95 : 1.62) - me.eye) * Math.min(1, dt * 10); cy = floorY(this.map, cx, cz) + me.eye + Math.sin(me.bob) * 0.035; }
+    // jump scare: for a moment the camera is held on Bobby's face
+    if (this.scareT > 0) {
+      this.scareT -= dt;
+      cx = this.scare.x; cy = this.scare.y; cz = this.scare.z; yaw = this.scare.yaw; pitch = 0.4; this.shake = Math.max(this.shake, 0.55);
+      if (this.scareT <= 0) { this.bobbyModel.scare = 0; this.ui.flash(); }
+    }
     this.shake = Math.max(0, this.shake - dt * 1.6);
     const sh = this.shake * this.shake;
     cam.position.set(cx + (Math.random() - 0.5) * sh * 0.25, cy + (Math.random() - 0.5) * sh * 0.25, cz);
@@ -285,26 +322,33 @@ export class Game {
     if (Math.abs(cam.fov - fov) > 0.05) { cam.fov = fov; cam.updateProjectionMatrix(); }
 
     // ----- flashlight / Bobby's eyes
-    const flick = 1 - (Math.sin(this.time * 47) > 0.985 ? 0.5 : 0) - Math.sin(this.time * 9.1) * 0.03;
+    // the torch stutters when he is close
+    const flick = (1 - (Math.sin(this.time * 47) > 0.985 ? 0.5 : 0) - Math.sin(this.time * 9.1) * 0.03) * (this.nearBobby > 0.45 && Math.sin(this.time * 23) + Math.sin(this.time * 57) > 0.7 ? 0.25 : 1);
     const lightOn = !bob && me.light && self!.st === 'active';
-    this.torch.intensity = lightOn ? 13 * flick : 0;
+    this.torch.intensity = this.scareT > 0 ? 9 : lightOn ? 13 * flick : 0;
     this.spill.intensity = lightOn ? 0.9 * flick : 0;
     this.hidingNow = hiding;
-    this.bobbyEyes.intensity = bob ? 7 : 0;
+    this.bobbyEyes.intensity = bob ? 14 : 0;
 
     this.updateHud(dt, self ? this.sim.targetFor(self) : this.sim.targetForBobby());
+    // story captions while he counts
+    this.ui.caption(!bob && s.phase === 'head' ? INTRO[Math.min(INTRO.length - 1, Math.floor((C.HEAD_START - s.headT) / (C.HEAD_START / INTRO.length)))] : '');
+    this.ui.noise(!me.moving || crouch ? 0 : me.sprint ? 3 : 1, !bob && !!self && self.st === 'active');
+    if (this.blindT > 0 && (this.blindT -= dt) <= 0) this.ui.bodyClass('blind', false);
+    if (this.warnSpot >= 0 && (s.bobby.act !== 'smash' || !self || self.spot !== this.warnSpot)) { this.warnSpot = -1; this.ui.bodyClass('smashwarn', false); }
     this.tutorial(dt);
 
     // ----- sound
     const b = s.bobby, bx = bob ? me.x : this.bobbyX(), bz = bob ? me.z : this.bobbyZ();
     const d = bob ? 99 : dist(cx, cz, bx, bz);
+    this.nearBobby = !bob && s.phase === 'play' && Math.abs(b.y - (cy - 1.6)) < 2.5 ? clamp(1 - d / 13, 0, 1) : 0;
     this.audio.setListener(cam.position.x, cam.position.y, cam.position.z, fwdX(yaw), 0, fwdZ(yaw));
     this.audio.update(dt, { bobbyDist: s.phase === 'play' ? d : 99, bobby: bob || s.phase !== 'play' ? undefined : { x: bx, y: b.y, z: bz }, lit: this.sim.isLit(roomAt(this.map, cx, cz)), chase: b.st === 'chase', playing: !this.paused });
     this.ui.bodyClass('danger', !bob && b.st === 'chase' && d < 12);
   }
 
-  private bobbyX() { return this.cfg && (!this.cfg.authoritative || (this.cfg.mode === 'versus' && this.cfg.role === 'runner')) ? this.lerpB.x : this.sim.state.bobby.x; }
-  private bobbyZ() { return this.cfg && (!this.cfg.authoritative || (this.cfg.mode === 'versus' && this.cfg.role === 'runner')) ? this.lerpB.z : this.sim.state.bobby.z; }
+  private bobbyX() { return this.netBobby ? this.lerpB.x : this.sim.state.bobby.x; }
+  private bobbyZ() { return this.netBobby ? this.lerpB.z : this.sim.state.bobby.z; }
 
   // ------------------------------------------------------------------ world visuals shared by menu and play
   private draw(dt: number) {
@@ -312,16 +356,26 @@ export class Game {
     const now = performance.now() / 1000;
     // Bobby
     const b = s.bobby, meBobby = !!c && c.role === 'bobby';
-    const netB = !!c && (!c.authoritative || (c.mode === 'versus' && c.role === 'runner'));
+    const netB = this.netBobby;
     if (netB) this.lerpB.sample(now);
-    const bx = netB ? this.lerpB.x : b.x, bz = netB ? this.lerpB.z : b.z, byaw = netB ? this.lerpB.yaw : b.yaw;
-    this.bobbyModel.update(dt, b, bx, netB ? this.lerpB.y : b.y, bz, byaw, t, meBobby);
-    if (this.bobbyModel.stepped && !meBobby && this.running && dist(cam.x, cam.z, bx, bz) < 40) this.audio.bobbyStep({ x: bx, y: b.y, z: bz }, b.run);
+    let bx = netB ? this.lerpB.x : b.x, bz = netB ? this.lerpB.z : b.z, byaw = netB ? this.lerpB.yaw : b.yaw, by = netB ? this.lerpB.y : b.y;
+    if (this.scareT > 0) {
+      // for the jump scare he is put right in front of the camera
+      const sc = this.scare; bx = sc.x + fwdX(sc.yaw) * 1.7; bz = sc.z + fwdZ(sc.yaw) * 1.7; by = sc.y - 1.62; byaw = sc.yaw + Math.PI; this.bobbyModel.scare = 1;
+    }
+    this.bobbyModel.update(dt, b, bx, by, bz, byaw, t, meBobby);
+    if (this.running && !meBobby && this.scareT <= 0 && dist(cam.x, cam.z, bx, bz) < 40) {
+      const bp = { x: bx, y: b.y + 1.6, z: bz };
+      if (this.bobbyModel.stepped) this.audio.bobbyStep(bp, b.run);
+      // he hums to himself on patrol, and drags the bat while he searches
+      if (b.st === 'patrol' && (this.humT -= dt) <= 0) { this.humT = 0.62; this.audio.hum(bp, this.humStep++); }
+      if (b.st === 'search' && b.moving && (this.scrapeT -= dt) <= 0) { this.scrapeT = 1.3; this.audio.scrape(bp); }
+    }
     // players
     s.players.forEach((p, i) => {
       const m = this.playerModels[i]; if (!m) return;
       const mine = !!c && c.role === 'runner' && c.id === i;
-      const net = !!c && !mine && (!c.authoritative || !!c.link);
+      const net = !!c && !mine && (!c.authoritative || !!c.net);
       if (net) this.lerpP[i].sample(now);
       const L = this.lerpP[i];
       m.update(dt, p, net ? L.x : p.x, net ? L.y : p.y, net ? L.z : p.z, net ? L.yaw : p.yaw, p.pitch, this.running && !mine);
@@ -329,8 +383,18 @@ export class Game {
     for (let i = s.players.length; i < this.playerModels.length; i++) this.playerModels[i].root.visible = false;
     // dodgeballs
     this.balls.forEach((m, i) => { const q = s.balls[i]; m.visible = !!q; if (q) { m.position.set(q.x, q.y, q.z); m.rotation.x += dt * 9; } });
-    // doors swing
+    // items, notes, alarm clocks, wreckage
+    s.items.forEach((it, i) => { const m = this.itemMeshes[i]; if (!m) return; m.visible = !it.taken; if (m.visible) m.rotation.y = t * 1.2 + i; });
+    s.notes.forEach((got, n) => { const m = w.notes[n]; if (m) { m.visible = this.running && !got; m.rotation.y = t * 0.8; } });
+    this.decoyMeshes.forEach((m, i) => { const d = s.decoys[i]; m.visible = !!d; if (d) { const ring = d.t >= C.DECOY_DELAY; m.position.set(d.x + (ring ? Math.sin(t * 90) * 0.02 : 0), d.y + 0.2, d.z); m.rotation.z = ring ? Math.sin(t * 70) * 0.15 : 0; } });
+    if (this.running) s.spots.forEach((ss, i) => {
+      if (!ss.broken || this.debris.has(i)) return;
+      const sp = this.map.spots[i], g = makeDebris(i + 1);
+      g.position.set((sp.x + sp.ax) / 2, sp.y, (sp.z + sp.az) / 2); w.root.add(g); this.debris.set(i, g);
+    });
+    // doors swing (or lie where Bobby left them)
     for (const d of w.doors) {
+      if (s.doorsBroken[d.id]) { const m = d.pivot.children[0]; if (m.rotation.x === 0) { m.rotation.x = -1.47; d.pivot.rotation.y = d.base + d.dir * 1.2; d.t = 1; } continue; }
       const target = s.doors[d.id] ? 1 : 0;
       if (d.t !== target) { d.t = clamp(d.t + Math.sign(target - d.t) * dt * 2.6, 0, 1); const e = d.t * d.t * (3 - 2 * d.t); d.pivot.rotation.y = d.base + d.dir * e * 1.75; }
     }
@@ -342,7 +406,9 @@ export class Game {
     this.powerFx = Math.max(0, this.powerFx - dt);
     if ((this.dipT -= dt) <= 0) { this.dipT = 5 + Math.random() * 14; this.dip = 0.18; }
     this.dip = Math.max(0, this.dip - dt);
-    const strobe = this.powerFx > 0 ? (Math.sin(t * 61) + Math.sin(t * 37.7) > 0.2 ? 1 : 0.08) : 1;
+    // the lights fail around Bobby
+    const fear = this.running && this.nearBobby > 0.15 && Math.sin(t * 19) + Math.sin(t * 43.3) + Math.sin(t * 7.7) > 1.6 - this.nearBobby * 1.6 ? 0.12 : 1;
+    const strobe = (this.powerFx > 0 ? (Math.sin(t * 61) + Math.sin(t * 37.7) > 0.2 ? 1 : 0.08) : 1) * fear;
     const steady = (this.dip > 0 ? 0.25 : 1) * (1 - 0.04 * Math.sin(t * 140)) * strobe;
     const bad = (Math.sin(t * 31) + Math.sin(t * 17.3) + Math.sin(t * 5.1) > 0.9 ? 0.08 : 1) * strobe;
     const level: Record<string, number> = {
@@ -384,7 +450,7 @@ export class Game {
       p.light.intensity = (f.key === 'glowSafe' ? 8 : f.key === 'glowFire' ? 16 : 11) * level[f.key] * p.fade;
     }
     const room = roomAt(this.map, cam.x, cam.z);
-    const amb = this.sim.isLit(room) ? 0.32 * steady : room?.safe ? 0.2 : meBobby ? 0.2 : this.running && this.hidingNow ? 0.3 : 0.07;
+    const amb = this.sim.isLit(room) ? 0.32 * steady : room?.safe ? 0.2 : meBobby ? 0.3 : this.running && this.hidingNow ? 0.3 : 0.07;
     this.hemi.intensity += (amb - this.hemi.intensity) * Math.min(1, dt * 5);
 
     // ----- hide whatever is too far away to see through the fog
@@ -405,12 +471,14 @@ export class Game {
     ui.meter('m-stam', me.stamina, me.stamina < 0.995);
     ui.toggle('btn-sprint', 'on', this.controls.sprint);
     if (bob) {
-      ui.lives(s.players[0].lives, true);
+      ui.lives(s.players.length > 1 ? 0 : s.players[0].lives, s.players.length === 1);
       ui.eye(s.bobby.alert, false);
       ui.useButton(tgt.label, tgt.kind !== 'none');
       ui.toggle('btn-swing', 'cool', s.bobby.meleeCd > 0); ui.toggle('btn-throw', 'cool', s.bobby.throwCd > 0);
       ui.toggle('btn-swing', 'ready', s.bobby.meleeCd <= 0);
-      ui.meter('m-safe', 0, false); ui.meter('m-breath', 0, false); ui.mate('');
+      ui.meter('m-safe', 0, false); ui.meter('m-breath', 0, false);
+      ui.mate(s.players.length > 1 ? s.players.map((q, i) => `Hider ${i + 1}: <b>${q.st === 'down' ? 'caught' : q.lives}</b>`).join(' · ') : '');
+      ui.toggle('btn-use', 'cool', tgt.label === 'Solid' || tgt.label === 'Wait');
       return;
     }
     const p = s.players[c.id];
@@ -424,10 +492,10 @@ export class Game {
     else ui.meter('m-safe', 0, false);
     ui.meter('m-breath', p.breath / C.BREATH, p.st === 'hiding', p.seenHiding ? 'BREATH · BOBBY SAW YOU' : 'BREATH');
     ui.peek(p.st === 'hiding' ? this.map.spots[p.spot].kind : null);
+    ui.items(p.inv);
     if (s.players.length > 1) {
-      const m = s.players[1 - c.id];
-      ui.mate(m.st === 'down' ? (m.revived ? 'Teammate: <b>out</b>' : 'Teammate: <b>down</b> · enter a safe room to revive') : `Teammate: <b>${m.lives}</b> ${m.lives === 1 ? 'life' : 'lives'}${m.st === 'hiding' ? ' · hiding' : ''}`);
-      if (p.st === 'down') ui.banner(p.revived ? 'You are out. Watching your teammate.' : 'You are down. Your teammate can revive you at a safe room.');
+      ui.mate(s.players.filter(m => m !== p).map(m => m.st === 'down' ? (m.revived ? 'Friend: <b>out</b>' : 'Friend: <b>down</b> · revive at a safe room') : `Friend: <b>${m.lives}</b> ${m.lives === 1 ? 'life' : 'lives'}${m.st === 'hiding' ? ' · hiding' : ''}`).join('<br>'));
+      if (p.st === 'down') ui.banner(p.revived ? 'You are out. Watching your friend.' : 'You are down. A friend can revive you at a safe room.');
     } else ui.mate('');
   }
 
@@ -456,7 +524,12 @@ export class Game {
       switch (e.e) {
         case 'release': au.roar(bob ? undefined : bpos); ui.toast(bob ? 'Go. Find them.' : 'Bobby is awake.', 'bad'); break;
         case 'hit':
-          if (e.p === myId) { ui.flash(); this.shake = 1; au.hit(); ui.toast(e.lives > 0 ? `Bobby got you. ${e.lives} ${e.lives === 1 ? 'life' : 'lives'} left.` : 'Bobby got you.', 'bad', 4); }
+          if (e.p === myId) {
+            au.hit(); this.shake = 1;
+            ui.toast(e.lives > 0 ? `Bobby got you. ${e.lives} ${e.lives === 1 ? 'life' : 'lives'} left.` : 'Bobby got you.', 'bad', 4);
+            if (e.by === 'ball') ui.flash();
+            else { const cp = this.camera.position; this.scare = { x: cp.x, y: Math.max(cp.y, floorY(this.map, cp.x, cp.z) + 1.5), z: cp.z, yaw: this.camera.rotation.y }; this.scareT = 0.8; au.scare(); }
+          }
           else if (bob) { au.hit(); this.shake = 0.4; ui.toast(e.lives > 0 ? `Got them. ${e.lives} to go.` : 'Got them.', 'good'); }
           else { au.bounce(bpos); ui.toast('Your teammate was caught.', 'bad'); }
           break;
@@ -466,7 +539,7 @@ export class Game {
         case 'taunt': au.roar(bob ? undefined : bpos); break;
         case 'door': { const g = this.map.gaps[e.id]; au.door({ x: g.x, y: g.y + 1, z: g.z }, e.open); break; }
         case 'locked': if (e.p === myId) { au.deny(); ui.toast(`Locked. Find ${e.need} more ${e.need === 1 ? 'fuse' : 'fuses'}.`, 'bad'); } break;
-        case 'deny': if (bob) { au.deny(); ui.toast('You did not see anyone go in there, so you cannot open it.', 'bad'); } break;
+        case 'deny': if (bob) { au.deny(); ui.toast(this.map.spots[e.spot].sturdy ? 'You did not see anyone go in, and this one is too solid to smash.' : 'Not yet. You are still catching your breath from the last smash.', 'bad'); } break;
         case 'hide':
           if (e.p === myId) { au.hide(); ui.toast(e.seen ? 'Bobby saw you go in!' : 'Hidden. He did not see you.', e.seen ? 'bad' : 'good'); }
           else if (bob) ui.toast(e.seen ? 'You saw them hide. Go and open it.' : '', 'good');
@@ -484,13 +557,48 @@ export class Game {
         case 'revive': ui.toast(e.p === myId ? 'Your teammate brought you back. One life.' : 'You brought your teammate back.', 'good', 4); break;
         case 'noise': if (bob) { const a = Math.atan2(e.x - this.me.x, -(e.z - this.me.z)) + this.me.yaw; ui.ping(a); } break;
         case 'giveup': break;
+        case 'item': if (e.p === myId) { au.pickup(); if (!this.hints.has('item')) { this.hints.add('item'); ui.toast(this.controls.touch ? 'Picked up an item. Tap it (top left) to use it.' : 'Picked up an item. Keys 1 to 4 use items.', 'good', 5); } } break;
+        case 'use':
+          if (e.kind === 'soda' && e.p === myId) { au.fizz(); ui.toast('Soda. Run without tiring for a few seconds.', 'good'); }
+          else if (e.kind === 'bandage' && e.p === myId) { au.heal(); ui.toast('One life restored.', 'good'); }
+          else if (e.kind === 'decoy') { if (e.p === myId) ui.toast('The clock is ticking. Get away from it.', 'good'); }
+          else if (e.kind === 'flash') {
+            au.flashPop();
+            if (bob && e.ok) { this.blindT = C.FLASH_STUN; ui.bodyClass('blind', true); ui.toast('Blinded!', 'bad'); }
+            else if (e.p === myId) { ui.flash(); ui.toast(e.ok ? 'Bobby is blinded. Go!' : 'Wasted. He has to be close and looking at you.', e.ok ? 'good' : 'bad'); }
+          }
+          break;
+        case 'note':
+          au.paper();
+          if (e.p === myId) this.onNote(e.n); else if (!bob) ui.toast(`A friend found a note: ${NOTES[e.n].title}. Read it from the pause menu.`, 'good', 4);
+          break;
+        case 'ring': au.ring(e, C.DECOY_TIME); break;
+        case 'decoyEnd': if (e.smashed) au.crunch(e); break;
+        case 'smashWarn': {
+          const sp = this.map.spots[e.spot];
+          au.roar(bob ? undefined : { x: sp.ax, y: sp.y + 1.5, z: sp.az });
+          if (!bob && s.players[myId]?.spot === e.spot) { this.warnSpot = e.spot; ui.bodyClass('smashwarn', true); ui.toast('HE IS GOING TO SMASH IT. GET OUT!', 'bad', 2.2); }
+          break;
+        }
+        case 'smashed': {
+          const sp = this.map.spots[e.spot];
+          au.smash({ x: sp.x, y: sp.y + 1, z: sp.z });
+          if (e.p === myId) { this.shake = 1; ui.flash(); ui.toast('Thrown out! Run!', 'bad'); }
+          else if (bob) ui.toast(e.p >= 0 ? 'Found one!' : 'Empty.', e.p >= 0 ? 'good' : '');
+          else if (dist(this.me.x, this.me.z, sp.x, sp.z) < 12) this.shake = Math.max(this.shake, 0.4);
+          break;
+        }
+        case 'doorBreak': { const g = this.map.gaps[e.id]; au.smash({ x: g.x, y: g.y + 1, z: g.z }); if (dist(this.me.x, this.me.z, g.x, g.z) < 10) this.shake = Math.max(this.shake, 0.35); break; }
+        case 'heard': if (e.p === myId) ui.toast('He heard that.', 'bad', 1.8); break;
+        case 'rage': if (!bob && e.n < C.FUSES) au.roar(bpos); break;
         case 'end': {
           if (this.endShown) break;
           this.endShown = true;
           const won = bob ? !e.won : e.won;
           if (won) au.win(); else au.lose();
           this.controls.setEnabled(false);
-          setTimeout(() => { if (this.running) this.onEnd(won); }, 1400);
+          this.endNotes = e.notes;
+          setTimeout(() => { if (this.running) this.onEnd(won); }, this.scareT > 0 ? 2000 : 1400);
           break;
         }
       }

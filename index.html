@@ -27,6 +27,12 @@
   <div id="hud-tl">
     <div id="lives" aria-label="Lives"></div>
     <div id="mate" class="hidden"></div>
+    <div id="items">
+      <button class="item hidden" data-item="soda"><b>SODA</b><i>1</i></button>
+      <button class="item hidden" data-item="decoy"><b>CLOCK</b><i>1</i></button>
+      <button class="item hidden" data-item="flash"><b>FLASH</b><i>1</i></button>
+      <button class="item hidden" data-item="bandage"><b>AID</b><i>1</i></button>
+    </div>
   </div>
   <div id="hud-tc">
     <div id="banner" class="hidden"></div>
@@ -38,6 +44,8 @@
   </div>
   <div id="pings"></div>
   <div id="toast" class="hidden"></div>
+  <div id="caption" class="hidden"></div>
+  <div id="noise" class="hidden"><i></i><i></i><i></i><span>NOISE</span></div>
   <div id="meters">
     <div class="meter hidden" id="m-safe"><span>SAFE ROOM</span><div><i></i></div></div>
     <div class="meter hidden" id="m-breath"><span>BREATH</span><div><i></i></div></div>
@@ -69,11 +77,11 @@
 
   <section id="s-menu" class="screen">
     <h1 class="title">BOBBY'S<br>SCHOOL</h1>
-    <p class="tag">Hide. Find three fuses. Get out.</p>
+    <p class="tag">He always counts to fifteen.</p>
     <div class="col">
       <button class="b primary" data-go="solo">Play solo</button>
-      <button class="b" data-go="coop">Co-op · 2 devices</button>
-      <button class="b" data-go="versus">Versus · 2 devices</button>
+      <button class="b" data-go="coop">Co-op · 2 or 3 devices</button>
+      <button class="b" data-go="versus">Versus · 2 or 3 devices</button>
       <div class="row">
         <button class="b small" data-go="how">How to play</button>
         <button class="b small" data-go="settings">Settings</button>
@@ -100,6 +108,7 @@
     <h2>Room code</h2>
     <div id="room-code" class="code">·····</div>
     <p id="host-status" class="dim">Opening room…</p>
+    <p id="host-players" class="tag">&nbsp;</p>
     <div class="col">
       <button class="b primary" id="host-start" disabled>Start game</button>
       <button class="b small" data-go="leave">Cancel</button>
@@ -108,8 +117,8 @@
 
   <section id="s-join" class="screen">
     <h2>Join a game</h2>
-    <p class="dim">Type the 5-letter code from the other device.</p>
-    <input id="join-code" maxlength="5" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" inputmode="text" placeholder="CODE">
+    <p class="dim">Type the 5-digit code from the host's device.</p>
+    <input id="join-code" maxlength="5" autocomplete="off" autocorrect="off" spellcheck="false" inputmode="numeric" pattern="[0-9]*" placeholder="00000">
     <p id="join-status" class="dim">&nbsp;</p>
     <div class="col">
       <button class="b primary" id="join-go">Join</button>
@@ -120,15 +129,19 @@
   <section id="s-how" class="screen scroll">
     <h2>How to play</h2>
     <div class="how">
-      <p><b>You are locked in the school with Bobby.</b> Find <b>3 fuses</b> to power the exit in the lobby, then walk out. You have <b>3 lives</b>.</p>
-      <p><b>Move</b> with the left side of the screen. <b>Look</b> by dragging the right side. <b>USE</b> opens doors, picks up fuses and hides you.</p>
-      <p><b>RUN</b> is fast but loud and runs out. <b>DUCK</b> is slow and silent. Your <b>LIGHT</b> helps you see, and helps Bobby see you.</p>
-      <p><b>Bobby is frozen for the first 15 seconds.</b> After that he patrols, listens, and chases what he sees. He swings a bat up close and throws a dodgeball from a distance.</p>
-      <p><b>Hiding:</b> lockers, closets, cabinets, desks, stalls, vents, holes and rubble. If Bobby <b>saw you go in</b>, he will drag you out. If he did not, he cannot open it. You can only hold your breath for 30 seconds.</p>
+      <p><b>You are locked in Hollow Oak Elementary with Bobby.</b> Find <b>3 fuses</b> to power the exit in the lobby, then walk out. You have <b>3 lives</b>.</p>
+      <p><b>Move</b> with the left side of the screen. <b>Look</b> by dragging the right side. <b>USE</b> opens doors and hides you. Fuses, items and notes are picked up by walking over them.</p>
+      <p><b>Bobby hears you.</b> RUN is loud (he hears it from far away). Walking is heard close by. DUCK is silent. Doors and items make noise too. The NOISE bars show how loud you are.</p>
+      <p><b>Your LIGHT</b> helps you see, and helps Bobby see you.</p>
+      <p><b>Bobby is frozen for the first 15 seconds.</b> Then he patrols, listens, and chases what he sees. He swings a bat up close and throws a dodgeball from a distance. He gets faster with every fuse you find.</p>
+      <p><b>Hiding:</b> lockers, closets, cabinets, desks, stalls, bins, vending machines, curtains, the piano, vents, wall holes, rubble, the furnace, and up a ladder into the ceiling. If Bobby <b>saw you go in</b>, he drags you out. If he did not, he cannot open it. You can hold your breath for 30 seconds.</p>
+      <p><b>Smashing:</b> when Bobby is sure you are near, he may lose his temper and smash a hiding spot. He roars and winds up first: <b>get out and run</b>. Vents, holes, rubble, the furnace and the ceiling cannot be smashed. In a chase he breaks straight through doors.</p>
+      <p><b>Items</b> (tap to use): <b>SODA</b> lets you run without tiring for a while. <b>CLOCK</b> slides an alarm clock ahead of you that rings and draws Bobby to it. <b>FLASH</b> blinds him for a few seconds if he is close and looking at you. <b>AID</b> gives a life back.</p>
       <p><b>Safe rooms</b> glow green. Bobby cannot enter. You may stay 20 seconds, then they lock you out for 30.</p>
-      <p><b>Co-op:</b> fuses are shared. A teammate who loses all 3 lives can be brought back once by stepping into a safe room. Everyone still standing must reach the exit.</p>
-      <p><b>Versus:</b> one of you is Bobby, with the same rules.</p>
-      <p class="dim">Keyboard: WASD move, mouse look, E use, Shift run, C duck, F light, Esc pause. As Bobby: click to swing, Q or right-click to throw.</p>
+      <p><b>Notes</b> tell you what happened here. Find all 6 for the true ending.</p>
+      <p><b>Co-op (2 or 3 devices):</b> fuses are shared. A teammate who loses all 3 lives can be brought back once by stepping into a safe room. Everyone still standing must reach the exit.</p>
+      <p><b>Versus (2 or 3 devices):</b> one of you is Bobby, with the same rules. The others hide together.</p>
+      <p class="dim">Keyboard: WASD move, mouse look, E use, Shift run, C duck, F light, 1–4 items, Esc pause. As Bobby: click to swing, Q or right-click to throw, E to open or smash.</p>
     </div>
     <button class="b small" data-go="back">Back</button>
   </section>
@@ -155,7 +168,7 @@
     <div class="col">
       <button class="b primary" data-go="resume">Resume</button>
       <button class="b small" data-go="settings">Settings</button>
-      <button class="b small" data-go="how">How to play</button>
+      <div class="row"><button class="b small" data-go="notes" id="pause-notes">Notes</button><button class="b small" data-go="how">How to play</button></div>
       <button class="b small" data-go="quit">Quit to menu</button>
     </div>
   </section>
@@ -172,7 +185,25 @@
   <section id="s-net" class="screen">
     <h2 id="net-title">Connection lost</h2>
     <p id="net-text" class="dim"></p>
-    <div class="col"><button class="b small" data-go="quit">Leave game</button></div>
+    <div class="col">
+      <button class="b primary hidden" id="net-continue">Keep playing without them</button>
+      <button class="b small" data-go="quit">Leave game</button>
+    </div>
+  </section>
+
+  <section id="s-note" class="screen">
+    <div class="paper">
+      <h3 id="note-title"></h3>
+      <p class="from" id="note-from"></p>
+      <p id="note-body"></p>
+    </div>
+    <button class="b small" id="note-close">Put it away</button>
+  </section>
+
+  <section id="s-notes" class="screen scroll">
+    <h2>Notes found</h2>
+    <div id="notes-list" class="how"></div>
+    <button class="b small" data-go="back">Back</button>
   </section>
 </div>
 

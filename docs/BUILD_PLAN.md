@@ -1,6 +1,6 @@
 # Bobby's School — Build Plan
 
-Status: **awaiting approval**. See [DESIGN.md](DESIGN.md) for what is being built.
+Status: **all six milestones built in one pass at the owner's request**, plus the additions in DESIGN.md section 8. From here the game is updated from play-testing feedback. See [DESIGN.md](DESIGN.md).
 
 Every milestone ends playable at
 https://ianbarkk-spec.github.io/bobbys-school/ with a note on how to try it on

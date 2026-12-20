@@ -54,6 +54,7 @@ export interface HideSpot {
   camH: number;                      // eye height while hidden
   pitch: number;                     // resting look angle while hidden (negative looks down)
   sturdy: boolean;                   // cannot be smashed
+  peek: number;                      // how far towards the access point the eye sits (so you look out through the front)
 }
 
 export interface Fixture { x: number; z: number; y: number; room: number; stage: number; color: number }
@@ -69,6 +70,7 @@ export interface SchoolMap {
   bounds: Rect;
 }
 
+const PEEK: Record<SpotKind, number> = { locker: 0.32, closet: 0.42, cabinet: 0.37, desk: 0, stall: 0, vent: 0.12, hole: 0.12, rubble: 0.95, ceiling: 0, bin: 0.5, piano: 0.42, curtain: 0.26, furnace: 1.28, vending: 0.47 };
 export const WALL_T = 0.3;
 export const DOOR_H = 2.1;
 export const ARCH_H = 2.6;
@@ -245,12 +247,14 @@ export function buildMap(): SchoolMap {
     return { x: p.x + s[0] * (half + m), z: p.z + s[1] * (half + m) };
   };
   const spot = (kind: SpotKind, r: Room, x: number, z: number, ax: number, az: number, camH: number) => {
-    spots.push({ id: spots.length, kind, room: r.id, x, z, y: roomFloorY(r, x, z), ax, az, yaw: yawTo(ax - x, az - z), camH, pitch: kind === 'ceiling' ? -1.0 : 0, sturdy: STURDY.includes(kind) });
+    spots.push({ id: spots.length, kind, room: r.id, x, z, y: roomFloorY(r, x, z), ax, az, yaw: yawTo(ax - x, az - z), camH, pitch: kind === 'ceiling' ? -0.8 : 0, sturdy: STURDY.includes(kind), peek: PEEK[kind] });
   };
   const spotAt = (kind: SpotKind, r: Room, p: Prop | null, camH: number, lateral = 0) => {
     if (!p) return;
     const a = front(p, 0.75);
-    const lx = p.rot % 2 ? 0 : lateral, lz = p.rot % 2 ? lateral : 0;
+    // lateral is measured along the prop's own left-right axis, so it has to turn with the prop
+    const ax = [[1, 0], [0, -1], [-1, 0], [0, 1]][p.rot];
+    const lx = ax[0] * lateral, lz = ax[1] * lateral;
     spot(kind, r, p.x + lx, p.z + lz, a.x + lx, a.z + lz, camH);
   };
 

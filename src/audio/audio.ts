@@ -151,6 +151,41 @@ export class GameAudio {
   deny() { if (this.ctx) { this.tone(0.14, 160, 120, 0.3, 'square', this.master); this.tone(0.2, 120, 90, 0.3, 'square', this.master, 0.16); } }
   win() { if (this.ctx) [392, 523, 659, 784, 1047].forEach((f, i) => this.tone(0.7, f, f, 0.18, 'triangle', this.master, i * 0.14)); }
   lose() { if (this.ctx) { [220, 196, 165, 110].forEach((f, i) => this.tone(1.0, f, f * 0.97, 0.22, 'sawtooth', this.master, i * 0.3)); } }
+  fizz() { if (this.ctx) { this.noise(0.08, 2500, 2, 0.4, 'bandpass', this.master); this.noise(0.9, 6000, 0.8, 0.18, 'highpass', this.master, 0.08); } }
+  flashPop() { if (this.ctx) { this.noise(0.05, 5000, 1, 0.6, 'highpass', this.master); this.tone(0.9, 1800, 7000, 0.07, 'sine', this.master, 0.04, 0.3); } }
+  heal() { if (this.ctx) [523, 659, 784].forEach((f, i) => this.tone(0.4, f, f, 0.14, 'sine', this.master, i * 0.12)); }
+  paper() { if (this.ctx) { this.noise(0.12, 3000, 1.5, 0.25, 'bandpass', this.master); this.noise(0.1, 2200, 1.5, 0.2, 'bandpass', this.master, 0.14); } }
+  /** The alarm clock: two bells hammering. */
+  ring(pos: { x: number; y: number; z: number }, secs: number) {
+    if (!this.ctx) return;
+    const d = this.out(pos), n = Math.floor(secs * 14);
+    for (let i = 0; i < n; i++) this.tone(0.06, i % 2 ? 2350 : 2800, i % 2 ? 2350 : 2800, 0.22, 'square', d, i / 14);
+  }
+  crunch(pos: { x: number; y: number; z: number }) { if (this.ctx) { const d = this.out(pos); this.noise(0.25, 1800, 1, 0.9, 'bandpass', d, 0, 300); this.tone(0.2, 120, 40, 0.8, 'sine', d); } }
+  /** Wood and metal giving way. */
+  smash(pos: { x: number; y: number; z: number }) {
+    if (!this.ctx) return;
+    const d = this.out(pos);
+    this.tone(0.4, 90, 28, 1.4, 'sine', d); this.noise(0.5, 900, 0.6, 1.2, 'lowpass', d);
+    for (let i = 0; i < 6; i++) this.noise(0.07, 1500 + Math.random() * 2500, 3, 0.5, 'bandpass', d, 0.05 + i * 0.06 + Math.random() * 0.04);
+  }
+  /** The jump scare: a shriek on top of the roar. */
+  scare() {
+    if (!this.ctx) return;
+    this.roar();
+    for (const f of [820, 1130, 1490]) this.tone(0.7, f, f * 1.5, 0.22, 'sawtooth', this.master, 0, 0.02);
+    this.noise(0.7, 2500, 0.6, 0.7, 'highpass', this.master);
+  }
+  /** Bobby hums a slow, slightly wrong nursery tune while he wanders. One note per call. */
+  hum(pos: { x: number; y: number; z: number }, step: number) {
+    if (!this.ctx) return;
+    const tune = [392, 330, 392, 330, 349, 294, 330, 0, 392, 330, 392, 440, 370, 311, 262, 0];
+    const f = tune[step % tune.length]; if (!f) return;
+    const d = this.out(pos);
+    this.tone(0.55, f / 2, f / 2 * 0.985, 0.5, 'triangle', d, 0, 0.08); this.tone(0.55, f / 2 * 1.012, f / 2, 0.2, 'sine', d, 0, 0.08);
+  }
+  /** His bat dragging along the floor while he searches. */
+  scrape(pos: { x: number; y: number; z: number }) { if (this.ctx) this.noise(0.5, 1700, 5, 0.3, 'bandpass', this.out(pos), 0, 1200); }
   click() { if (this.ctx) this.tone(0.05, 700, 500, 0.08, 'triangle', this.master); }
 
   /** Called every frame with how the world sounds right now. */

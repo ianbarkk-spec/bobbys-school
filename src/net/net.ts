@@ -1,39 +1,54 @@
-// Two-device play over WebRTC (PeerJS). One device hosts and gets a short room code,
-// the other types it in. No accounts and no game server: the devices talk directly.
+// Multi-device play over WebRTC (PeerJS). One device hosts and gets a short room code,
+// up to two others type it in. No accounts and no game server: the devices talk directly.
 import type { DataConnection, Peer } from 'peerjs';
 
-export type LinkState = 'ready' | 'open' | 'lost' | 'closed' | 'taken' | 'notfound' | 'error';
+export type ChanState = 'open' | 'lost' | 'closed' | 'notfound' | 'error';
 
-export interface Link {
-  readonly code: string; readonly host: boolean;
+/** A two-way channel to one other device. */
+export interface Chan {
   send(msg: unknown): void;
   close(): void;
   onmsg: (msg: any) => void;
-  onstate: (s: LinkState, info?: string) => void;
+  onstate: (s: ChanState, info?: string) => void;
+  readonly isOpen: boolean;
+}
+/** The host's room: a new Chan arrives for every device that joins. */
+export interface Room {
+  readonly code: string;
+  onguest: (c: Chan) => void;
+  onstate: (s: 'ready' | 'taken' | 'error', info?: string) => void;
+  close(): void;
 }
 
-const PREFIX = 'bobbys-school-v1-';
-const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';   // no I or O, so codes are easy to read out
+const PREFIX = 'bobbys-school-v2-';
+/** Room codes are 5 digits: quick to read out and type on a phone's number pad. */
 export function makeCode(): string {
   let s = '';
-  for (let i = 0; i < 5; i++) s += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
+  for (let i = 0; i < 5; i++) s += Math.floor(Math.random() * 10);
   return s;
 }
-export const cleanCode = (s: string) => s.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 5);
+export const cleanCode = (s: string) => s.replace(/[^0-9]/g, '').slice(0, 5);
+/** Identifies this device to the host, so it gets its own character back after a dropped connection. */
+export function deviceId(): string {
+  try {
+    let id = sessionStorage.getItem('bobby-device');
+    if (!id) { id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('bobby-device', id); }
+    return id;
+  } catch { return Math.random().toString(36).slice(2, 10); }
+}
 
 const LOCAL = new URLSearchParams(location.search).has('local');   // same-browser transport, used for testing
 
-export function openLink(host: boolean, code: string): Link {
-  return LOCAL ? new LocalLink(host, code) : new PeerLink(host, code);
-}
+export function hostRoom(code: string): Room { return LOCAL ? new LocalRoom(code) : new PeerRoom(code); }
+export function joinRoom(code: string): Chan { return LOCAL ? new LocalJoin(code) : new PeerJoin(code); }
 
-/** Shared behaviour: heartbeat so a silent drop is noticed within a few seconds. */
-abstract class BaseLink implements Link {
+/** Shared behaviour: a heartbeat, so a silent drop is noticed within a few seconds. */
+abstract class BaseChan implements Chan {
   onmsg: (msg: any) => void = () => {};
-  onstate: (s: LinkState, info?: string) => void = () => {};
-  protected isOpen = false; protected closed = false;
+  onstate: (s: ChanState, info?: string) => void = () => {};
+  isOpen = false; protected closed = false;
   private lastRx = 0; private timer = 0;
-  constructor(readonly host: boolean, readonly code: string) {
+  constructor() {
     this.timer = window.setInterval(() => {
       if (!this.isOpen) return;
       this.raw({ t: 'hb' });
@@ -49,56 +64,77 @@ abstract class BaseLink implements Link {
   close() { if (this.closed) return; this.closed = true; this.isOpen = false; clearInterval(this.timer); this.shutdown(); }
 }
 
-class PeerLink extends BaseLink {
-  private peer: Peer | null = null; private conn: DataConnection | null = null;
-  private retryUntil = 0; private retryTimer = 0;
-
-  constructor(host: boolean, code: string) { super(host, code); void this.start(); }
-
+// ------------------------------------------------------------------ PeerJS
+class PeerRoom implements Room {
+  onguest: (c: Chan) => void = () => {};
+  onstate: (s: 'ready' | 'taken' | 'error', info?: string) => void = () => {};
+  private peer: Peer | null = null; private closed = false;
+  constructor(readonly code: string) { void this.start(); }
   private async start() {
     try {
       const { Peer } = await import('peerjs');
       if (this.closed) return;
-      const peer = (this.peer = this.host ? new Peer(PREFIX + this.code) : new Peer());
-      peer.on('open', () => { if (this.host) this.onstate('ready'); else this.connect(); });
-      peer.on('connection', c => { if (this.host) this.adopt(c); });
-      peer.on('disconnected', () => { if (!this.closed && !peer.destroyed) { try { peer.reconnect(); } catch { /* retried by the timer */ } } });
+      const peer = (this.peer = new Peer(PREFIX + this.code));
+      peer.on('open', () => this.onstate('ready'));
+      peer.on('connection', c => this.onguest(new PeerGuestChan(c)));
+      peer.on('disconnected', () => { if (!this.closed && !peer.destroyed) { try { peer.reconnect(); } catch { /* ignore */ } } });
+      peer.on('error', (e: any) => { if (this.closed) return; if (e.type === 'unavailable-id') this.onstate('taken'); else if (!peer.open) this.onstate('error', e.type || String(e)); });
+    } catch (e) { this.onstate('error', String(e)); }
+  }
+  close() { this.closed = true; try { this.peer?.destroy(); } catch { /* ignore */ } }
+}
+
+/** The host's end of a connection to one guest. If it drops, the guest dials in again and a new Chan arrives. */
+class PeerGuestChan extends BaseChan {
+  constructor(private conn: DataConnection) {
+    super();
+    conn.on('open', () => this.opened());
+    conn.on('data', d => this.rx(d));
+    conn.on('close', () => this.dropped());
+    conn.on('error', () => this.dropped());
+  }
+  protected raw(msg: unknown) { try { this.conn.send(msg); } catch { /* the heartbeat will notice */ } }
+  protected dropped() { if (this.closed) return; const was = this.isOpen; this.isOpen = false; try { this.conn.close(); } catch { /* ignore */ } if (was) this.onstate('lost'); }
+  protected shutdown() { try { this.conn.close(); } catch { /* ignore */ } }
+}
+
+/** The joining device. Keeps redialling the same code for a minute if the connection drops. */
+class PeerJoin extends BaseChan {
+  private peer: Peer | null = null; private conn: DataConnection | null = null;
+  private retryUntil = 0; private retryTimer = 0;
+  constructor(private code: string) { super(); void this.start(); }
+  private async start() {
+    try {
+      const { Peer } = await import('peerjs');
+      if (this.closed) return;
+      const peer = (this.peer = new Peer());
+      peer.on('open', () => this.connect());
+      peer.on('disconnected', () => { if (!this.closed && !peer.destroyed) { try { peer.reconnect(); } catch { /* ignore */ } } });
       peer.on('error', (e: any) => {
         if (this.closed) return;
-        if (e.type === 'unavailable-id') this.onstate('taken');
-        else if (e.type === 'peer-unavailable') { if (this.retryUntil) this.scheduleRetry(); else this.onstate('notfound'); }
-        else if (!this.isOpen) { if (this.retryUntil) this.scheduleRetry(); else this.onstate('error', e.type || String(e)); }
+        if (this.retryUntil) this.scheduleRetry();
+        else if (e.type === 'peer-unavailable') this.onstate('notfound');
+        else if (!this.isOpen) this.onstate('error', e.type || String(e));
       });
     } catch (e) { this.onstate('error', String(e)); }
   }
-
   private connect() {
     if (this.closed || !this.peer || this.peer.destroyed) return;
     if (this.peer.disconnected) { try { this.peer.reconnect(); } catch { /* ignore */ } }
-    this.adopt(this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json' }));
-  }
-
-  private adopt(c: DataConnection) {
-    if (this.conn && this.conn !== c) { try { this.conn.close(); } catch { /* ignore */ } }
-    this.conn = c;
+    const c = (this.conn = this.peer.connect(PREFIX + this.code, { reliable: true, serialization: 'json' }));
     c.on('open', () => { if (this.conn !== c) return; this.retryUntil = 0; clearTimeout(this.retryTimer); this.opened(); });
     c.on('data', d => { if (this.conn === c) this.rx(d); });
     c.on('close', () => { if (this.conn === c) this.dropped(); });
     c.on('error', () => { if (this.conn === c) this.dropped(); });
   }
-
   protected dropped() {
     if (this.closed) return;
-    const was = this.isOpen;
-    this.isOpen = false;
+    const was = this.isOpen; this.isOpen = false;
     try { this.conn?.close(); } catch { /* ignore */ }
     this.conn = null;
     if (was) this.onstate('lost');
-    if (!this.host) {
-      // the joining device keeps trying the same code for a minute
-      if (!this.retryUntil) this.retryUntil = performance.now() + 60000;
-      this.scheduleRetry();
-    }
+    if (!this.retryUntil) this.retryUntil = performance.now() + 60000;
+    this.scheduleRetry();
   }
   private scheduleRetry() {
     clearTimeout(this.retryTimer);
@@ -110,24 +146,50 @@ class PeerLink extends BaseLink {
   protected shutdown() { clearTimeout(this.retryTimer); try { this.conn?.close(); } catch { /* ignore */ } try { this.peer?.destroy(); } catch { /* ignore */ } }
 }
 
-/** Two tabs of the same browser talking over a BroadcastChannel. Only used with ?local in the address, for testing. */
-class LocalLink extends BaseLink {
-  private ch: BroadcastChannel;
-  constructor(host: boolean, code: string) {
-    super(host, code);
+// ------------------------------------------------------------------ same-browser transport (only with ?local in the address, for testing)
+class LocalRoom implements Room {
+  onguest: (c: Chan) => void = () => {};
+  onstate: (s: 'ready' | 'taken' | 'error', info?: string) => void = () => {};
+  private ch: BroadcastChannel; private guests = new Map<string, LocalHostChan>();
+  constructor(readonly code: string) {
     this.ch = new BroadcastChannel(PREFIX + code);
     this.ch.onmessage = e => {
-      const { from, m } = e.data;
-      if (from === (host ? 'h' : 'g')) return;
-      if (m.t === '__hello') { if (host) this.ch.postMessage({ from: 'h', m: { t: '__hello' } }); if (!this.isOpen) this.opened(); return; }
-      if (m.t === '__bye') { this.dropped(); return; }
-      this.rx(m);
+      const { from, to, m } = e.data;
+      if (to !== 'h') return;
+      let g = this.guests.get(from);
+      if (m.t === '__hello') {
+        g?.drop();
+        g = new LocalHostChan(this.ch, from); this.guests.set(from, g); this.onguest(g);
+        this.ch.postMessage({ from: 'h', to: from, m: { t: '__hello' } }); g.open();
+      } else if (m.t === '__bye') g?.drop();
+      else g?.take(m);
     };
-    setTimeout(() => { if (host) this.onstate('ready'); else this.ch.postMessage({ from: 'g', m: { t: '__hello' } }); }, 50);
+    setTimeout(() => this.onstate('ready'), 50);
   }
-  protected raw(msg: unknown) { this.ch.postMessage({ from: this.host ? 'h' : 'g', m: msg }); }
+  close() { this.ch.close(); }
+}
+class LocalHostChan extends BaseChan {
+  constructor(private ch: BroadcastChannel, private gid: string) { super(); }
+  open() { this.opened(); } take(m: any) { if (this.isOpen) this.rx(m); } drop() { this.dropped(); }
+  protected raw(msg: unknown) { this.ch.postMessage({ from: 'h', to: this.gid, m: msg }); }
   protected dropped() { if (this.isOpen) { this.isOpen = false; this.onstate('lost'); } }
-  protected shutdown() { this.ch.postMessage({ from: this.host ? 'h' : 'g', m: { t: '__bye' } }); this.ch.close(); }
+  protected shutdown() { /* the room owns the channel */ }
+}
+class LocalJoin extends BaseChan {
+  private ch: BroadcastChannel; private gid = Math.random().toString(36).slice(2);
+  constructor(code: string) {
+    super();
+    this.ch = new BroadcastChannel(PREFIX + code);
+    this.ch.onmessage = e => {
+      const { to, m } = e.data;
+      if (to !== this.gid) return;
+      if (m.t === '__hello') { if (!this.isOpen) this.opened(); } else this.rx(m);
+    };
+    setTimeout(() => this.ch.postMessage({ from: this.gid, to: 'h', m: { t: '__hello' } }), 80);
+  }
+  protected raw(msg: unknown) { this.ch.postMessage({ from: this.gid, to: 'h', m: msg }); }
+  protected dropped() { if (this.isOpen) { this.isOpen = false; this.onstate('lost'); } }
+  protected shutdown() { this.ch.postMessage({ from: this.gid, to: 'h', m: { t: '__bye' } }); this.ch.close(); }
 }
 
 /** Smooths a networked object: it glides from where it is shown now to the newest reported position. */

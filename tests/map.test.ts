@@ -14,8 +14,10 @@ describe('the school map', () => {
   });
   it('has every kind of hiding spot', () => {
     const kinds = new Set(map.spots.map(s => s.kind));
-    for (const k of ['locker', 'closet', 'cabinet', 'desk', 'stall', 'vent', 'hole', 'rubble']) expect(kinds.has(k as any), k).toBe(true);
-    expect(map.spots.length).toBeGreaterThan(30);
+    for (const k of ['locker', 'closet', 'cabinet', 'desk', 'stall', 'vent', 'hole', 'rubble', 'ceiling', 'bin', 'piano', 'curtain', 'furnace', 'vending']) expect(kinds.has(k as any), k).toBe(true);
+    expect(map.spots.length).toBeGreaterThan(60);
+    expect(map.notePlaces.length).toBe(6);
+    expect(map.itemPlaces.length).toBeGreaterThan(30);
   });
   it('has three safe rooms and no hiding spots or fuses inside them', () => {
     expect(map.safeRooms.length).toBe(3);

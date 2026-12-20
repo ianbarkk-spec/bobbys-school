@@ -1,8 +1,9 @@
 // Start-up, menus, and the multiplayer lobby.
 import { GameAudio } from './audio/audio';
-import { Game, MatchCfg } from './game';
+import { Entity, Game, MatchCfg } from './game';
 import { Controls } from './input/controls';
-import { Link, cleanCode, makeCode, openLink } from './net/net';
+import { Chan, Room, cleanCode, deviceId, hostRoom, joinRoom, makeCode } from './net/net';
+import { NOTES, ending } from './story';
 import { getMap } from './sim/map';
 import { getNav } from './sim/sim';
 import { Mode } from './sim/state';
@@ -14,7 +15,10 @@ const audio = new GameAudio();
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const controls = new Controls(canvas);
 let game: Game;
-let link: Link | null = null;
+let room: Room | null = null;                                   // when this device hosts
+let slots: ({ cid: string; chan: Chan } | null)[] = [null, null]; // the host's guests
+let lost = new Set<number>();                                    // guests whose connection has dropped mid-game
+let join: Chan | null = null;                                    // when this device is a guest
 let multiMode: Mode = 'coop';
 let hostRole: 'runner' | 'bobby' = 'runner';
 let lastCfg: MatchCfg | null = null;
@@ -46,7 +50,7 @@ async function boot() {
     game.frame(performance.now());           // compile shaders behind the loading screen
     ui.setLoad(1, 'Ready'); await tick();
     (window as any).__game = game;
-    game.onEnd = onEnd;
+    game.onEnd = onEnd; game.onNote = showNote;
     requestAnimationFrame(loop);
     ui.show('menu');
   } catch (e) {
@@ -61,6 +65,7 @@ ui.onSettings = s => {
   if (game && s.quality !== lastQuality) { lastQuality = s.quality; game.setQuality(s.quality); }
 };
 controls.sens = ui.settings.sens;
+ui.onItem = k => controls.pushItem(k);
 
 // ------------------------------------------------------------------ starting and ending matches
 function startMatch(cfg: MatchCfg) { lastCfg = cfg; game.start(cfg); }
@@ -71,21 +76,27 @@ function onEnd(won: boolean) {
   const mins = Math.floor(s.time / 60), secs = Math.floor(s.time % 60).toString().padStart(2, '0');
   ui.hud(false);
   ui.el('s-end').classList.toggle('lost', !won);
-  ui.text('end-title', won ? (bob ? 'YOU CAUGHT THEM' : 'YOU ESCAPED') : bob ? 'THEY ESCAPED' : 'BOBBY GOT YOU');
-  ui.text('end-text', won ? (bob ? `It took ${mins}:${secs}.` : `Out in ${mins}:${secs} with ${s.fusesGot} fuses.`) : bob ? 'They found all three fuses and got out.' : `You found ${s.fusesGot} of 3 fuses.`);
-  const again = ui.el('end-again') as HTMLButtonElement;
-  again.classList.toggle('hidden', !!c.link && !c.authoritative);
+  ui.text('end-title', won ? (bob ? 'FOUND YOU' : 'YOU ESCAPED') : bob ? 'THEY ESCAPED' : 'BOBBY GOT YOU');
+  ui.text('end-text', `${ending(won, game.endNotes, bob)}  ·  ${mins}:${secs}, ${s.fusesGot} of 3 fuses.`);
+  ui.el('end-again').classList.toggle('hidden', !!c.net && !c.authoritative);
   ui.show('end');
 }
 ui.el('end-again').addEventListener('click', () => {
   if (!lastCfg) return;
-  const cfg = { ...lastCfg, seed: newSeed(), state: undefined };
-  startMatch(cfg);
-  if (cfg.link) game.welcome();
+  startMatch({ ...lastCfg, seed: newSeed(), state: undefined });
+  slots.forEach((sl, i) => { if (sl) game.welcome(i); });
 });
 
+function closeNet() {
+  for (const sl of slots) sl?.chan.close();
+  slots = [null, null]; lost.clear();
+  room?.close(); room = null;
+  join?.close(); join = null;
+}
 function quitToMenu() {
-  if (link) { link.send({ t: 'bye' }); const l = link; link = null; setTimeout(() => l.close(), 150); }
+  for (const sl of slots) sl?.chan.send({ t: 'bye' });
+  join?.send({ t: 'bye' });
+  setTimeout(closeNet, 150);
   if (game.running) game.stop();
   ui.show('menu');
 }
@@ -93,79 +104,133 @@ function quitToMenu() {
 function pause() {
   if (!game?.running) return;
   if (ui.current === 'pause') { game.setPaused(false); ui.show(null); return; }
+  if (ui.current === 'note') { closeNote(); return; }
   if (ui.current !== '') return;
   game.setPaused(true);
-  ui.el('pause-note').classList.toggle('hidden', !game.cfg?.link);
+  ui.el('pause-note').classList.toggle('hidden', !game.cfg?.net);
+  ui.text('pause-notes', `Notes ${game.sim.state.notes.filter(Boolean).length}/${NOTES.length}`);
   ui.show('pause');
 }
 controls.onPause = pause;
 document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && game?.running && !game.paused && ui.current === '' && !controls.touch) pause(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && game?.running && !game.paused && ui.current === '') pause(); });
 
-// ------------------------------------------------------------------ multiplayer lobby
-function closeLink() { link?.close(); link = null; }
+// ------------------------------------------------------------------ story notes
+function showNote(n: number) {
+  const note = NOTES[n];
+  ui.text('note-title', note.title); ui.text('note-from', note.from); ui.text('note-body', note.body);
+  game.setPaused(true);                         // solo: the world stops while you read. With friends it does not, so read fast.
+  ui.show('note');
+}
+function closeNote() { ui.show(null); game.setPaused(false); }
+ui.el('note-close').addEventListener('click', closeNote);
+function listNotes() {
+  const found = game.running ? game.sim.state.notes : [];
+  ui.el('notes-list').innerHTML = NOTES.map((n, i) => found[i]
+    ? `<h3>${n.title}</h3><p class="dim tiny">${n.from}</p><p>${n.body}</p>`
+    : `<h3>Note ${i + 1}</h3><p class="missing">Not found yet.</p>`).join('');
+}
+
+// ------------------------------------------------------------------ multiplayer: hosting
+/** Which character a guest plays. Guest 0 joined first. */
+function slotEntity(slot: number): Entity {
+  if (multiMode === 'coop') return { bobby: false, id: slot + 1 };
+  if (hostRole === 'runner') return slot === 0 ? { bobby: true, id: 0 } : { bobby: false, id: 1 };
+  return { bobby: false, id: slot };
+}
+const guestCount = () => slots.filter(Boolean).length;
+function lobbyText() {
+  const n = guestCount();
+  (ui.el('host-start') as HTMLButtonElement).disabled = n === 0;
+  ui.text('host-players', n === 0 ? 'Nobody has joined yet' : `${n + 1} players ready` + (n === 1 ? ' · a third can still join' : ''));
+}
+function netOverlay(title: string, text: string, canContinue: boolean) {
+  ui.hud(false); ui.text('net-title', title); ui.text('net-text', text);
+  ui.el('net-continue').classList.toggle('hidden', !canContinue);
+  ui.show('net');
+}
+function resumeGame() { game.setFrozen(false); game.setPaused(false); ui.show(null); ui.hud(true, game.cfg!.role === 'bobby'); }
 
 function host() {
-  closeLink();
+  closeNet();
   const code = makeCode();
-  ui.text('room-code', code); ui.text('host-status', 'Opening room…');
-  (ui.el('host-start') as HTMLButtonElement).disabled = true;
+  ui.text('room-code', code); ui.text('host-status', 'Opening room…'); lobbyText();
   ui.show('host');
-  const l = (link = openLink(true, code));
-  l.onstate = (st, info) => {
-    if (link !== l) return;
-    if (st === 'ready') ui.text('host-status', 'Tell the other player this code. Waiting for them to join…');
-    else if (st === 'taken') host();                                  // someone else has this code: pick another
-    else if (st === 'error') ui.text('host-status', 'Could not open a room (' + (info || 'network') + '). Check your connection and try again.');
-    else if (st === 'open') {
-      if (!game.running) { ui.text('host-status', 'The other player is here.'); (ui.el('host-start') as HTMLButtonElement).disabled = false; }
-    } else if (st === 'lost') {
-      if (game.running) {
-        game.setFrozen(true); game.setPaused(true); ui.hud(false);
-        ui.text('net-title', 'Player disconnected'); ui.text('net-text', `The game is paused. They can rejoin with the code ${code}.`);
-        ui.show('net');
-      } else { ui.text('host-status', 'The other player left. Waiting for them to join…'); (ui.el('host-start') as HTMLButtonElement).disabled = true; }
-    }
+  const r = (room = hostRoom(code));
+  r.onstate = (st, info) => {
+    if (room !== r) return;
+    if (st === 'ready') ui.text('host-status', 'Tell the other players this code.');
+    else if (st === 'taken') host();                                   // someone else has this code: pick another
+    else ui.text('host-status', 'Could not open a room (' + (info || 'network') + '). Check your connection and try again.');
   };
-  l.onmsg = m => {
-    if (link !== l) return;
-    if (m.t === 'hello') {
-      if (game.running) {                                             // a rejoin: send them the whole match and carry on
-        game.welcome(); game.setFrozen(false); game.setPaused(false);
-        ui.show(null); ui.hud(true, game.cfg!.role === 'bobby');
-      }
-    } else if (m.t === 'bye') {
-      if (game.running) { ui.hud(false); game.setPaused(true); ui.text('net-title', 'Player left'); ui.text('net-text', 'The other player left the game.'); ui.show('net'); }
-    } else game.onNet(m);
+  r.onguest = chan => {
+    let slot = -1;
+    chan.onmsg = m => {
+      if (room !== r) return;
+      if (m.t === 'hello') {
+        slot = slots.findIndex(sl => sl && sl.cid === m.cid);
+        if (slot >= 0) { const old = slots[slot]!.chan; if (old !== chan) old.close(); }
+        else if (!game.running) slot = slots.findIndex(sl => !sl);
+        if (slot < 0) { chan.send({ t: 'full' }); setTimeout(() => chan.close(), 300); return; }
+        slots[slot] = { cid: m.cid, chan };
+        if (game.running) {                                            // a rejoin: send them the whole match and carry on
+          lost.delete(slot); game.welcome(slot);
+          if (lost.size === 0 && ui.current === 'net') resumeGame();
+        } else lobbyText();
+      } else if (slot < 0 || slots[slot]?.chan !== chan) return;
+      else if (m.t === 'bye') gone(slot, true);
+      else game.onNet(m, slot);
+    };
+    chan.onstate = st => { if (room === r && st === 'lost' && slot >= 0 && slots[slot]?.chan === chan) gone(slot, false); };
+  };
+  const gone = (slot: number, forGood: boolean) => {
+    if (!game.running) { slots[slot] = null; lobbyText(); return; }
+    lost.add(slot);
+    const e = slotEntity(slot);
+    game.setFrozen(true); game.setPaused(true);
+    netOverlay(forGood ? 'A player left' : 'A player disconnected',
+      e.bobby ? 'The player who was Bobby is gone, so this game cannot continue.' + (forGood ? '' : ` They can rejoin with the code ${code}.`)
+        : `The game is paused.` + (forGood ? '' : ` They can rejoin with the code ${code}.`), !e.bobby);
   };
 }
 ui.el('host-start').addEventListener('click', () => {
-  if (!link) return;
-  startMatch({ mode: multiMode, seed: newSeed(), role: multiMode === 'versus' ? hostRole : 'runner', id: 0, authoritative: true, link });
-  game.welcome();
+  if (!room || guestCount() === 0) return;
+  slots = slots.filter(Boolean).concat([null, null]).slice(0, 2);      // guests take the first places
+  const n = guestCount();
+  const players = multiMode === 'coop' ? n + 1 : hostRole === 'runner' ? n : n;
+  const send = (msg: unknown, slot?: number) => { if (slot === undefined) slots.forEach(sl => sl?.chan.send(msg)); else slots[slot]?.chan.send(msg); };
+  startMatch({ mode: multiMode, seed: newSeed(), role: multiMode === 'versus' ? hostRole : 'runner', id: 0, players, authoritative: true, net: { send }, slotEntity });
+  slots.forEach((sl, i) => { if (sl) game.welcome(i); });
+});
+ui.el('net-continue').addEventListener('click', () => {
+  for (const slot of lost) { const e = slotEntity(slot); if (!e.bobby) game.dropPlayer(e.id); slots[slot]?.chan.close(); slots[slot] = null; }
+  lost.clear();
+  if (game.sim.state.phase === 'play' || game.sim.state.phase === 'head') resumeGame(); else game.setFrozen(false);
 });
 
-function join(code: string) {
-  closeLink();
+// ------------------------------------------------------------------ multiplayer: joining
+function joinGame(code: string) {
+  closeNet();
   ui.text('join-status', 'Connecting…');
-  const l = (link = openLink(false, code));
-  l.onstate = st => {
-    if (link !== l) return;
-    if (st === 'open') { l.send({ t: 'hello' }); if (!game.running) ui.text('join-status', 'Connected. Waiting for the host to start…'); }
-    else if (st === 'notfound') { ui.text('join-status', 'No room with that code. Check it and try again.'); closeLink(); }
-    else if (st === 'error') { ui.text('join-status', 'Could not connect. Check your connection and try again.'); closeLink(); }
+  const ch = (join = joinRoom(code));
+  ch.onstate = st => {
+    if (join !== ch) return;
+    if (st === 'open') { ch.send({ t: 'hello', cid: deviceId() }); if (!game.running) ui.text('join-status', 'Connected. Waiting for the host to start…'); }
+    else if (st === 'notfound') { ui.text('join-status', 'No room with that code. Check it and try again.'); closeNet(); }
+    else if (st === 'error') { ui.text('join-status', 'Could not connect. Check your connection and try again.'); closeNet(); }
     else if (st === 'lost') {
-      if (game.running) { game.setPaused(true); ui.hud(false); ui.text('net-title', 'Connection lost'); ui.text('net-text', 'Trying to reconnect…'); ui.show('net'); }
+      if (game.running) { game.setPaused(true); netOverlay('Connection lost', 'Trying to reconnect…', false); }
       else ui.text('join-status', 'Connection lost. Trying again…');
     } else if (st === 'closed') {
       if (game.running) { ui.text('net-title', 'Could not reconnect'); ui.text('net-text', 'The host may have left the game.'); }
       else ui.text('join-status', 'Could not reconnect. Try the code again.');
     }
   };
-  l.onmsg = m => {
-    if (link !== l) return;
-    if (m.t === 'welcome') startMatch({ mode: m.mode, seed: m.seed, role: m.role, id: m.id, authoritative: false, link: l, state: m.state });
-    else if (m.t === 'bye') { ui.hud(false); if (game.running) game.setPaused(true); ui.text('net-title', 'Host left'); ui.text('net-text', 'The host ended the game.'); ui.show('net'); }
+  ch.onmsg = m => {
+    if (join !== ch) return;
+    if (m.t === 'welcome') startMatch({ mode: m.mode, seed: m.seed, role: m.role, id: m.id, players: m.players, authoritative: false, net: { send: msg => ch.send(msg) }, state: m.state });
+    else if (m.t === 'full') { ui.text('join-status', 'That game is full or has already started.'); closeNet(); }
+    else if (m.t === 'bye') { if (game.running) game.setPaused(true); netOverlay('Host left', 'The host ended the game.', false); }
     else game.onNet(m);
   };
 }
@@ -173,8 +238,8 @@ const joinInput = ui.el('join-code') as HTMLInputElement;
 joinInput.addEventListener('input', () => { joinInput.value = cleanCode(joinInput.value); });
 ui.el('join-go').addEventListener('click', () => {
   const code = cleanCode(joinInput.value);
-  if (code.length < 5) { ui.text('join-status', 'The code has 5 letters.'); return; }
-  joinInput.blur(); join(code);
+  if (code.length < 5) { ui.text('join-status', 'The code has 5 digits.'); return; }
+  joinInput.blur(); joinGame(code);
 });
 document.querySelectorAll<HTMLElement>('[data-role]').forEach(b => b.addEventListener('click', () => {
   hostRole = b.dataset.role as 'runner' | 'bobby';
@@ -185,17 +250,18 @@ document.querySelectorAll<HTMLElement>('[data-role]').forEach(b => b.addEventLis
 ui.onCommand = cmd => {
   audio.click();
   switch (cmd) {
-    case 'solo': startMatch({ mode: 'solo', seed: newSeed(), role: 'runner', id: 0, authoritative: true, link: null }); break;
+    case 'solo': startMatch({ mode: 'solo', seed: newSeed(), role: 'runner', id: 0, players: 1, authoritative: true, net: null }); break;
     case 'coop': case 'versus':
       multiMode = cmd;
       ui.text('multi-title', cmd === 'coop' ? 'Co-op' : 'Versus');
-      ui.text('multi-desc', cmd === 'coop' ? 'Two players escape together from Bobby. One hosts, the other joins with the room code.' : 'One player hides, the other is Bobby. The host chooses who is who.');
+      ui.text('multi-desc', cmd === 'coop' ? 'Two or three players escape together from Bobby. One hosts, the others join with the room code.' : 'One player is Bobby, the others hide. The host chooses whether to be Bobby; otherwise the first to join is.');
       ui.el('role-pick').classList.toggle('hidden', cmd !== 'versus');
       ui.show('multi'); break;
     case 'host': host(); break;
     case 'join': ui.text('join-status', '\u00a0'); ui.show('join'); break;
-    case 'leave': closeLink(); ui.show('menu'); break;
+    case 'leave': closeNet(); ui.show('menu'); break;
     case 'menu': ui.show('menu'); break;
+    case 'notes': listNotes(); ui.show('notes'); break;
     case 'how': case 'settings': ui.show(cmd); break;
     case 'resume': pause(); break;
     case 'quit': quitToMenu(); break;

@@ -17,6 +17,10 @@ export class Controls {
   private base: HTMLElement; private knob: HTMLElement;
   private keySprint = false;
   onPause: () => void = () => {};
+  private items: ('soda' | 'decoy' | 'flash' | 'bandage')[] = [];
+  /** Queue an item use (from the item buttons or the number keys). */
+  pushItem(k: string) { if (this.enabled) this.items.push(k as 'soda'); }
+  takeItems() { const a = this.items; this.items = []; return a; }
 
   constructor(private canvas: HTMLCanvasElement) {
     this.touch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
@@ -83,6 +87,8 @@ export class Controls {
       if (e.code === 'KeyF') this.actions.push('light');
       if (e.code === 'KeyC' || e.code === 'ControlLeft') { this.crouch = !this.crouch; if (this.crouch) this.sprint = false; }
       if (e.code === 'KeyQ') this.actions.push('throw');
+      const n = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
+      if (n >= 0) this.items.push((['soda', 'decoy', 'flash', 'bandage'] as const)[n]);
       if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
     });
     addEventListener('keyup', e => this.keys.delete(e.code));

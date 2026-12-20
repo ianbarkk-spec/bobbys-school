@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { Rng, Rect, rectsOverlap } from '../sim/geom';
 import { ARCH_H, BASE_CEIL, BASE_Y, CEIL, DOOR_H, Fixture, Gap, Prop, Room, SchoolMap, WALL_T, roomFloorY } from '../sim/map';
+import type { ItemKind } from '../sim/state';
 import { Textures, crackTexture, graffitiTexture, makeTextures, textTexture } from './textures';
 
 // metres per texture repeat: [horizontal, vertical]
@@ -104,6 +105,7 @@ export interface World {
   groups: { obj: THREE.Object3D; box: THREE.Box3 }[];
   doors: DoorVis[];
   fuses: THREE.Group[];
+  notes: THREE.Group[];
   fixtures: FixtureVis[];
   glow: Record<string, THREE.MeshBasicMaterial>;
   exitSign: THREE.MeshBasicMaterial;
@@ -294,7 +296,7 @@ export function buildWorld(map: SchoolMap): World {
   graffiti.forEach((t, i) => decal(graffitiTexture(t, gcolors[i % gcolors.length], 100 + i), 'decalG' + i));
   for (let i = 0; i < 4; i++) decal(crackTexture(200 + i, false), 'decalC' + i);
   decal(crackTexture(300, true), 'decalHole');
-  const tallNear = (r: Room, c: Rect) => map.props.some(p => p.room === r.id && (p.tall || p.kind === 'board' || p.kind === 'hoop' || p.kind === 'vent' || p.kind === 'hole' || p.kind === 'bleacher') && rectsOverlap(p, c, 0.25));
+  const tallNear = (r: Room, c: Rect) => map.props.some(p => p.room === r.id && (p.tall || p.kind === 'board' || p.kind === 'hoop' || p.kind === 'vent' || p.kind === 'hole' || p.kind === 'bleacher' || p.kind === 'ladder') && rectsOverlap(p, c, 0.25));
   const gapNear = (c: Rect) => map.gaps.some(g => rectsOverlap(c, g.line === 'z' ? { x0: g.x - g.w / 2, x1: g.x + g.w / 2, z0: g.z - 0.5, z1: g.z + 0.5 } : { x0: g.x - 0.5, x1: g.x + 0.5, z0: g.z - g.w / 2, z1: g.z + g.w / 2 }, 0.3));
   /** A spot on one of the room's walls: position, facing normal and tangent. */
   const wallSpot = (r: Room, side: number, t: number, halfW: number) => {
@@ -411,7 +413,51 @@ export function buildWorld(map: SchoolMap): World {
     root.add(g); fuses.push(g);
   }
 
-  return { root, groups, doors, fuses, fixtures, glow, exitSign, textures: T, mats };
+  // story notes: a sheet of paper with a faint glow
+  const notes: THREE.Group[] = [];
+  const paperMat = new THREE.MeshBasicMaterial({ color: 0xe8e2c8, fog: false });
+  const noteHalo = new THREE.SpriteMaterial({ map: haloTex, color: 0xbfd8ff, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  for (const pl of map.notePlaces) {
+    const g = new THREE.Group();
+    const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.32, 0.005), paperMat); sheet.rotation.x = -0.5; g.add(sheet);
+    const halo = new THREE.Sprite(noteHalo); halo.scale.set(1.1, 1.1, 1); g.add(halo);
+    g.position.set(pl.x, pl.y + 0.55, pl.z); g.visible = false; root.add(g); notes.push(g);
+  }
+  itemHalo = new THREE.SpriteMaterial({ map: haloTex, color: 0x9fe8ff, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  debrisMat = mats.wood;
+
+  return { root, groups, doors, fuses, notes, fixtures, glow, exitSign, textures: T, mats };
+}
+
+let itemHalo: THREE.SpriteMaterial; let debrisMat: THREE.Material;
+const IM = (c: number, basic = false) => (basic ? new THREE.MeshBasicMaterial({ color: c, fog: false }) : new THREE.MeshLambertMaterial({ color: c, emissive: c, emissiveIntensity: 0.35 }));
+const ITEM_MATS = { can: IM(0x25c4d8), top: IM(0xc8ccd0), red: IM(0xd03020), brass: IM(0xd8b040), face: IM(0xf4f0e0, true), body: IM(0x3a3f48), lens: IM(0x9fd8ff, true), white: IM(0xf2f2ee), green: IM(0x2fbf5a, true) };
+
+/** A small model for something you can pick up. */
+export function makeItemMesh(kind: ItemKind, halo = true): THREE.Group {
+  const g = new THREE.Group(), M = ITEM_MATS;
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
+  if (kind === 'soda') { add(new THREE.CylinderGeometry(0.07, 0.07, 0.24, 10), M.can); add(new THREE.CylinderGeometry(0.06, 0.07, 0.02, 10), M.top, 0, 0.13); }
+  else if (kind === 'decoy') {
+    add(new THREE.CylinderGeometry(0.13, 0.13, 0.08, 12), M.red).rotation.x = Math.PI / 2;
+    add(new THREE.CylinderGeometry(0.11, 0.11, 0.085, 12), M.face).rotation.x = Math.PI / 2;
+    for (const s of [-1, 1]) add(new THREE.SphereGeometry(0.06, 8, 6), M.brass, s * 0.09, 0.15, 0);
+    for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.03, 0.08, 0.03), M.brass, s * 0.08, -0.15, 0);
+  } else if (kind === 'flash') { add(new THREE.BoxGeometry(0.26, 0.17, 0.1), M.body); add(new THREE.CylinderGeometry(0.06, 0.06, 0.06, 10), M.lens, -0.03, 0, 0.07).rotation.x = Math.PI / 2; add(new THREE.BoxGeometry(0.08, 0.06, 0.06), M.white, 0.07, 0.11, 0); }
+  else { add(new THREE.BoxGeometry(0.26, 0.2, 0.09), M.white); add(new THREE.BoxGeometry(0.13, 0.04, 0.1), M.green); add(new THREE.BoxGeometry(0.04, 0.13, 0.1), M.green); }
+  if (halo) { const h = new THREE.Sprite(itemHalo); h.scale.set(0.95, 0.95, 1); g.add(h); }
+  return g;
+}
+
+/** Splinters left where Bobby smashed something. */
+export function makeDebris(seed: number): THREE.Group {
+  const g = new THREE.Group(), r = new Rng(seed);
+  for (let i = 0; i < 9; i++) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(r.range(0.3, 1.0), 0.04, r.range(0.08, 0.3)), debrisMat);
+    m.position.set(r.range(-0.7, 0.7), r.range(0.03, 0.5), r.range(-0.6, 0.6)); m.rotation.set(r.range(-0.8, 0.8), r.range(0, 3), r.range(-0.8, 0.8));
+    m.castShadow = true; g.add(m);
+  }
+  return g;
 }
 
 // ------------------------------------------------------------------ furniture shapes
@@ -516,6 +562,25 @@ function addProp(b: Batcher, p: Prop, rng: Rng) {
       for (const s of [-1, 1]) { B('flat', s * 0.22, 2.55, 0.05, 0.03, 0.03, 0.44, 0xd0601a); } B('flat', 0, 2.55, 0.27, 0.47, 0.03, 0.03, 0xd0601a); break;
     case 'board': B('flat', 0, 1.6, 0, w, h, 0.04, 0x1f3a2c); B('wood', 0, 0.97, 0.03, w + 0.1, 0.06, 0.1, 0x999999);
       for (let i = 0; i < 7; i++) B('flat', rng.range(-w / 2 + 0.4, w / 2 - 0.4), 1.6 + rng.range(-0.4, 0.4), 0.022, rng.range(0.2, 0.9), 0.02, 0.002, 0x9aa89e); break;
+    case 'ladder':
+      for (const sx of [-1, 1]) B('wood', sx * 0.24, h / 2, 0, 0.05, h, 0.05, 0xb0a890);
+      for (let y = 0.3; y < h - 0.2; y += 0.32) B('wood', 0, y, 0, 0.48, 0.035, 0.035, 0xb0a890);
+      B('flat', 0, h + 0.08 - 0.012, 0.25, 1.0, 0.02, 1.0, 0x020202);            // the gap in the ceiling it leads to
+      break;
+    case 'bin':
+      B('flat', 0, 0.55, 0, w, 0.9, d, 0x2f4a3a); B('flat', 0, 0.3, d / 2 + 0.003, w - 0.2, 0.3, 0.006, 0x24382c);
+      b.box('flat', m.clone().multiply(new THREE.Matrix4().makeRotationX(-0.1).setPosition(0, 1.06, 0)), 0, 0, 0, w + 0.06, 0.05, d + 0.06, 0x3a5a46);
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) B('flat', sx * (w / 2 - 0.12), 0.06, sz * (d / 2 - 0.1), 0.06, 0.12, 0.12, 0x111111);
+      break;
+    case 'curtain':
+      B('rust', 0, h - 0.03, 0, w + 0.2, 0.05, 0.05, 0x555555);
+      for (let i = 0; i < 10; i++) { const x = -w / 2 + (i + 0.5) * w / 10; B('flat', x, (h - 0.1) / 2 + 0.03, i % 2 ? 0.05 : -0.05, w / 10 + 0.03, h - 0.12, 0.07, i % 2 ? 0x6e1218 : 0x54090f); }
+      break;
+    case 'vending':
+      B('flat', 0, h / 2, 0, w, h, d, 0x1c2a3c); B('flat', -0.12, h * 0.58, d / 2 + 0.004, w - 0.4, h * 0.62, 0.008, 0x05080c);
+      B('flat', w / 2 - 0.14, h * 0.62, d / 2 + 0.006, 0.14, 0.3, 0.01, 0x8a8f96); B('flat', -0.12, 0.22, d / 2 + 0.006, w - 0.45, 0.16, 0.01, 0x0a0d10);
+      for (let i = 0; i < 4; i++) B('flat', -0.12, h * 0.34 + i * 0.3, d / 2 + 0.002, w - 0.44, 0.02, 0.01, 0x55606c);
+      break;
     case 'cart': {
       legs(w, d, h, 0x666666); B('flat', 0, 0.2, 0, w, 0.03, d, 0x444444);
       for (let i = 0; i < 6; i++) b.geom('flat', new THREE.SphereGeometry(0.18, 8, 6), m.clone().multiply(new THREE.Matrix4().makeTranslation(rng.range(-0.35, 0.35), 0.4 + (i > 2 ? 0.3 : 0), rng.range(-0.2, 0.2))), 0xc0281c);

@@ -17,6 +17,7 @@ export class UI {
   /** Menu buttons call this with their data-go value. */
   onCommand: (cmd: string) => void = () => {};
   onSettings: (s: Settings) => void = () => {};
+  onItem: (kind: string) => void = () => {};
   current = 'load';
   private back: string[] = [];
   private toastTimer = 0;
@@ -43,6 +44,7 @@ export class UI {
     g.putImageData(img, 0, 0);
     $('fx-grain').style.backgroundImage = `url(${c.toDataURL()})`;
     if ((navigator as any).standalone || matchMedia('(display-mode: standalone)').matches || !/iPhone|iPad|iPod/.test(navigator.userAgent)) $('install-tip').classList.add('hidden');
+    document.querySelectorAll<HTMLElement>('[data-item]').forEach(el => el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.onItem(el.dataset.item!); }));
     // lives and fuses
     $('lives').innerHTML = '<i></i><i></i><i></i>'; $('fuses').innerHTML = '<i></i><i></i><i></i>';
   }
@@ -55,7 +57,7 @@ export class UI {
   }
 
   show(name: string | null, remember = true) {
-    if (remember && this.current && name && (name === 'how' || name === 'settings')) this.back.push(this.current);
+    if (remember && this.current && name && (name === 'how' || name === 'settings' || name === 'notes')) this.back.push(this.current);
     document.querySelectorAll('.screen').forEach(s => s.classList.remove('show'));
     if (name) $('s-' + name).classList.add('show');
     this.current = name || '';
@@ -68,7 +70,7 @@ export class UI {
   hud(on: boolean, bobby = false) {
     $('hud').classList.toggle('hidden', !on); $('touch').classList.toggle('hidden', !on);
     document.body.classList.toggle('bobby', bobby);
-    if (!on) { this.peek(null); document.body.classList.remove('protected', 'danger'); }
+    if (!on) { this.peek(null); document.body.classList.remove('protected', 'danger', 'smashwarn', 'blind'); }
     this.cache = {};
   }
   private set(key: string, v: string | number | boolean): boolean { if (this.cache[key] === v) return false; this.cache[key] = v; return true; }
@@ -103,6 +105,21 @@ export class UI {
   }
   toggle(id: string, cls: string, on: boolean) { if (this.set(id + cls, on)) $(id).classList.toggle(cls, on); }
   bodyClass(cls: string, on: boolean) { if (this.set('body' + cls, on)) document.body.classList.toggle(cls, on); }
+
+  items(inv: Record<string, number>) {
+    for (const k in inv) {
+      if (!this.set('item' + k, inv[k])) continue;
+      const el = document.querySelector<HTMLElement>(`[data-item=${k}]`)!;
+      el.classList.toggle('hidden', inv[k] <= 0); el.querySelector('i')!.textContent = String(inv[k]);
+    }
+  }
+  caption(text: string) { if (this.set('caption', text)) { const c = $('caption'); c.classList.toggle('hidden', !text); c.textContent = text; if (text) { c.style.animation = 'none'; void c.offsetWidth; c.style.animation = ''; } } }
+  noise(level: number, show: boolean) {
+    if (this.set('noiseShow', show)) $('noise').classList.toggle('hidden', !show);
+    if (!this.set('noise', level)) return;
+    $('noise').classList.toggle('loud', level >= 3);
+    $('noise').querySelectorAll('i').forEach((el, i) => el.classList.toggle('on', i < level));
+  }
 
   toast(msg: string, kind: '' | 'bad' | 'good' = '', secs = 3.2) {
     const t = $('toast');

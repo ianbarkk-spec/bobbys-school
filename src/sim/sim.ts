@@ -425,6 +425,15 @@ export class Sim {
     this.events.push({ e: 'eject', p: p.id });
   }
 
+  /** A player's device has gone for good: they are out, and the others play on. */
+  removePlayer(id: number) {
+    const p = this.state.players[id];
+    if (!p || p.st === 'escaped') return;
+    if (p.st === 'hiding') { const ss = this.state.spots[p.spot]; ss.occ = -1; ss.seen = false; }
+    p.st = 'down'; p.lives = 0; p.revived = true; p.spot = -1; p.inSafe = -1; p.moving = false;
+    if (this.state.players.every(q => q.st === 'down')) this.end(false);
+  }
+
   private end(won: boolean) {
     if (this.state.phase === 'won' || this.state.phase === 'lost') return;
     this.state.phase = won ? 'won' : 'lost';

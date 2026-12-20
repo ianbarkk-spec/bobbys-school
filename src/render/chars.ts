@@ -17,7 +17,10 @@ export class BobbyModel {
   private hips: THREE.Group; private chest: THREE.Group; private head: THREE.Group; private jaw: THREE.Group;
   private armL: THREE.Group; private armR: THREE.Group; private foreL: THREE.Group; private foreR: THREE.Group;
   private legL: THREE.Group; private legR: THREE.Group; private shinL: THREE.Group; private shinR: THREE.Group;
-  private ball: THREE.Mesh; private eyeMat: THREE.MeshBasicMaterial; readonly light: THREE.PointLight;
+  private ball: THREE.Mesh; private eyeMat: THREE.MeshBasicMaterial; private mawMat!: THREE.MeshBasicMaterial; readonly light: THREE.PointLight;
+  private twitch = 0; private twitchT = 2; private twitchDir = 1;
+  /** Set by the game during a jump scare: mouth wide, arms out. */
+  scare = 0;
   private phase = 0; private duck = 0; private lastX = 0; private lastZ = 0; private speed = 0;
   stepped = false;      // set for one frame whenever a foot lands (drives the footstep sound)
   private lastStep = 0;
@@ -46,6 +49,8 @@ export class BobbyModel {
       this.head.add(part(new THREE.ConeGeometry(0.11, 0.36, 4), dark, s * 0.36, 0.66, -0.05).rotateZ(-s * 0.5)); // ears
     }
     this.head.add(part(new THREE.BoxGeometry(0.7, 0.13, 0.06), mouth, 0, 0.07, 0.33));           // wide grin
+    this.mawMat = new THREE.MeshBasicMaterial({ color: 0x300800, fog: false });
+    this.head.add(part(new THREE.BoxGeometry(0.6, 0.2, 0.3), this.mawMat, 0, -0.02, 0.14));      // the glow at the back of his throat
     for (let i = 0; i < 8; i++) this.head.add(part(new THREE.ConeGeometry(0.04, 0.13, 4), tooth, -0.28 + i * 0.08, 0.085, 0.34).rotateX(Math.PI));
     this.jaw = joint(this.head, 0, 0.0, 0.05);
     this.jaw.add(part(new THREE.BoxGeometry(0.78, 0.16, 0.6), dark, 0, -0.07, 0.02));
@@ -57,7 +62,7 @@ export class BobbyModel {
       const fore = joint(sh, 0, -0.72, 0);
       fore.add(part(new THREE.CylinderGeometry(0.14, 0.17, 0.7, 6), dark, 0, -0.35, 0));
       fore.add(part(new THREE.BoxGeometry(0.3, 0.26, 0.3), orange, 0, -0.8, 0));
-      for (let i = 0; i < 3; i++) fore.add(part(new THREE.ConeGeometry(0.035, 0.16, 4), claw, -0.1 + i * 0.1, -0.98, 0.1).rotateX(Math.PI));
+      for (let i = 0; i < 4; i++) fore.add(part(new THREE.ConeGeometry(0.04, 0.34, 4), claw, -0.13 + i * 0.085, -1.06, 0.08 + (i % 2) * 0.03).rotateX(Math.PI - 0.25));
       return { sh, fore };
     };
     const L = arm(1), R = arm(-1);
@@ -111,8 +116,16 @@ export class BobbyModel {
     if (b.st === 'alert') { hx -= 0.15; this.head.rotation.z = 0.25; } else this.head.rotation.z = 0;
     if (stun) { hy = Math.sin(time * 14) * 0.25; hx = 0.4; }
     if (frozen) hx = 0.45;
-    this.head.rotation.set(hx, hy, this.head.rotation.z);
-    this.jaw.rotation.x = b.st === 'chase' ? 0.35 + Math.sin(time * 9) * 0.1 : b.act ? 0.4 : 0.05 + Math.abs(breathe) * 2;
+    // every so often his head snaps to one side, like something adjusting inside the suit
+    if ((this.twitchT -= dt) <= 0 && !frozen) { this.twitchT = 1.5 + Math.random() * 5; this.twitch = 1; this.twitchDir = Math.random() < 0.5 ? -1 : 1; }
+    this.twitch = Math.max(0, this.twitch - dt * 5);
+    const tw = this.twitch > 0 ? Math.sin(this.twitch * Math.PI) * 0.55 * this.twitchDir : 0;
+    if (b.st === 'search' && !b.moving && v < 0.2) { hx += 0.25; this.chest.rotation.x += 0.35; }      // leaning in to peer at a hiding spot
+    if (this.scare > 0) { hx = -0.25; hy = 0; }
+    this.head.rotation.set(hx, hy, this.head.rotation.z + tw);
+    const gape = this.scare > 0 ? 0.95 : b.st === 'chase' ? 0.4 + Math.sin(time * 9) * 0.12 : b.act ? 0.5 : 0.05 + Math.abs(breathe) * 2;
+    this.jaw.rotation.x = gape;
+    this.mawMat.color.setRGB(0.15 + gape * 1.1, 0.03 + gape * 0.3, 0);
 
     // arms: swing with the walk unless he is doing something with them
     let rx = -s * amp * 0.8 + 0.1, lx = s * amp * 0.8 + 0.1, rf = -0.25 - amp * 0.3, lf = -0.25 - amp * 0.3, rz = -0.12, lz = 0.12;
@@ -127,7 +140,12 @@ export class BobbyModel {
     } else if (b.act === 'open') {
       const t = Math.min(1, b.actT / C.OPEN_TIME);
       rx = lx = -1.5 * Math.min(1, t * 2); rf = lf = -0.3 - Math.sin(t * 20) * 0.2;
-    } else if (b.st === 'chase') { rx -= 0.7; rf -= 0.5; }             // bat raised while he runs at you
+    } else if (b.act === 'smash') {
+      const t = b.actT / C.SMASH_WINDUP;
+      if (t < 1) { rx = lx = -2.9 * Math.min(1, t * 1.6) + Math.sin(time * 30) * 0.04; rf = lf = -0.6; this.chest.rotation.x -= 0.25 * Math.min(1, t * 1.6); }   // both hands high, shaking with rage
+      else { const k = Math.min(1, (t - 1) * 9); rx = lx = -2.9 + 3.9 * k; rf = lf = -0.6 + 0.5 * k; this.chest.rotation.x += 0.7 * k; }
+    } else if (this.scare > 0) { rx = lx = -1.7; rf = lf = -0.5; rz = -0.6; lz = 0.6; }
+    else if (b.st === 'chase') { rx -= 0.7; rf -= 0.5; }             // bat raised while he runs at you
     else if (frozen) { rx = lx = 0.2; rf = lf = -0.1; }
     this.armR.rotation.set(rx, 0, rz); this.armL.rotation.set(lx, 0, lz);
     this.foreR.rotation.x = rf; this.foreL.rotation.x = lf;
@@ -137,7 +155,7 @@ export class BobbyModel {
     const hot = b.st === 'chase' ? 1 : b.alert;
     if (frozen) this.eyeMat.color.setRGB(0.12, 0.1, 0.08);
     else this.eyeMat.color.setRGB(1, 0.9 - hot * 0.75, 0.6 - hot * 0.58);
-    this.light.intensity = firstPerson ? 0 : frozen ? 0.4 : 2.2 + hot * 2.5 + Math.sin(time * 20) * 0.15;
+    this.light.intensity = firstPerson ? 0 : frozen ? 0.4 : 2.2 + hot * 2.5 + Math.sin(time * 20) * 0.15 + (this.scare > 0 ? 6 : 0);
     this.light.color.setRGB(1, 0.48 - hot * 0.3, 0.12);
   }
 }

@@ -1,6 +1,6 @@
 # Bobby's School — Design
 
-Status: **awaiting approval**. Nothing is built until this is approved.
+Status: **approved and built.** Section 8 lists what changed after approval.
 
 ## 1. What it is and why
 
@@ -301,3 +301,38 @@ and lose screens.
 I test in a desktop browser with emulated touch and iPhone screen sizes. Real
 frame rate, audio and network behaviour on an actual iPhone or iPad need your
 checks after each milestone.
+
+## 8. Changes after approval
+
+Requested while building, and now part of the game:
+
+- **Up to 3 devices.** Co-op is 2 or 3 players. Versus is one Bobby against 1 or 2 hiders, who play as a
+  team with the co-op rules. Room codes are 5 digits so they can be typed on the number pad.
+- **Story.** The school is Hollow Oak Elementary. Bobby is its mascot, made for hide-and-seek, which explains
+  his rules: he counts to fifteen, he will not open what he did not see used, and the green emergency lamps
+  keep him out. Captions set the scene during the head start, six notes tell the rest, and finding all six
+  gives a different ending.
+- **Items.** Soda (8 seconds of tireless running), alarm clock (a ringing decoy Bobby goes to and stamps on),
+  camera flash (stuns Bobby for 3.5 seconds if he is within 8 m and facing you), bandage (one life back).
+  Eleven are scattered each game; a player carries at most 2 of each.
+- **Scarier Bobby.** Bigger head, glowing eyes and throat, long claws, a head twitch, a jump scare when he
+  catches you, lights and torch that fail when he is near, humming on patrol, a dragging bat while he
+  searches, and more speed with every fuse found.
+- **More hiding places.** Bins, vending machines, stage curtains, the piano, the cold furnace, and ladders
+  into the ceiling, in addition to the original eight kinds.
+- **Bobby breaks things.** This amends the hiding rule. He still cannot *open* a spot he did not see used.
+  But while searching he may *smash* a flimsy spot: a roar and a 2.2 second wind-up warn everyone, anyone
+  inside is thrown out unhurt and the chase is on, and the spot is destroyed for the rest of the game. He
+  does not know which spot is occupied. Vents, wall holes, rubble, the furnace and the ceiling cannot be
+  smashed, so they are the safe choice when he is close. He smashes at most once every 22 seconds. In a chase
+  he breaks doors off their hinges instead of opening them, and they stay open.
+- **Hearing made visible.** A NOISE meter shows how loud you are, and "He heard that" appears when a noise
+  you made sends him your way.
+- **Breath limit, safe-room exits, human Bobby's sight and hearing aids:** as described in sections 3 and 4.
+
+Known limits:
+
+- The download is about 1.9 MB, most of it the collision library.
+- Bobby's nursery tune, the item models and the wreckage are simple. They are easy to improve.
+- Tested in desktop Chromium with emulated touch and three tabs for multiplayer. Not yet tested on a real
+  iPhone or over a real network connection.
