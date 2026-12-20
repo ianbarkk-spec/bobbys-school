@@ -29,7 +29,12 @@ const newSeed = () => (Math.random() * 0x7fffffff) | 0;
 
 // iOS: sound may only start from a touch, and the page must never scroll, zoom or select
 const unlock = () => { audio.unlock(); audio.setVolume(ui.settings.volume); };
-addEventListener('pointerdown', unlock, { passive: true }); addEventListener('keydown', unlock);
+// Safari only counts some events as a real tap, so listen for all of them, every time
+for (const ev of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'mousedown', 'click', 'keydown']) document.addEventListener(ev, unlock, { capture: true, passive: true });
+document.getElementById('sound-test')!.addEventListener('click', () => {
+  audio.test();
+  setTimeout(() => { document.getElementById('sound-note')!.textContent = audio.running ? 'Sound is on. If you heard nothing, turn the device volume up and check Control Centre is not muted.' : 'This browser has not allowed sound yet. Tap Test sound again.'; }, 400);
+});
 document.addEventListener('gesturestart', e => e.preventDefault());
 document.addEventListener('dblclick', e => e.preventDefault());
 document.addEventListener('touchmove', e => {

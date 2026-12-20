@@ -9,11 +9,26 @@ export class GameAudio {
   private volume = 0.8; private ambientT = 6;
   started = false;
 
+  private silent: HTMLAudioElement | null = null;
+
+  /**
+   * Call from every tap. iPhone and iPad only start sound from a real touch, they suspend it again when the app
+   * goes to the background, and their mute switch silences web audio unless a media element is playing.
+   */
   unlock() {
-    if (this.ctx) { if (this.ctx.state !== 'running') void this.ctx.resume(); return; }
+    this.beatMute();
+    if (this.ctx) {
+      if (this.ctx.state !== 'running') void this.ctx.resume().catch(() => {});
+      return;
+    }
     const AC: typeof AudioContext = window.AudioContext || (window as any).webkitAudioContext;
     if (!AC) return;
     const ctx = (this.ctx = new AC());
+    void ctx.resume().catch(() => {});
+    // a one-sample buffer played inside the touch is what actually unlocks older iOS versions
+    try { const src = ctx.createBufferSource(); src.buffer = ctx.createBuffer(1, 1, 22050); src.connect(ctx.destination); src.start(0); } catch { /* ignore */ }
+    ctx.onstatechange = () => { if (ctx.state !== 'running' && !document.hidden) void ctx.resume().catch(() => {}); };
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { void ctx.resume().catch(() => {}); this.beatMute(); } });
     this.master = ctx.createGain(); this.master.gain.value = this.volume;
     const comp = ctx.createDynamicsCompressor(); this.master.connect(comp); comp.connect(ctx.destination);
     // two seconds of noise, reused by every noisy sound
@@ -41,10 +56,32 @@ export class GameAudio {
     const gf = ctx.createBiquadFilter(); gf.type = 'lowpass'; gf.frequency.value = 300;
     go.connect(gf); gf.connect(this.growl); this.growl.connect(this.growlPan); this.growlPan.connect(this.master); go.start();
     this.started = true;
+    this.setAmbient(this.ambientOn);        // the menu has a low drone too, so you can tell at once that sound works
   }
 
+  /** Make iOS treat the game as media playback, so the mute switch does not silence it. */
+  private beatMute() {
+    try { const as = (navigator as any).audioSession; if (as && as.type !== 'playback') as.type = 'playback'; } catch { /* not supported */ }
+    if (!this.silent) {
+      // half a second of silence as a WAV, looped
+      const rate = 8000, n = rate / 2, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+      const str = (o: number, t: string) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+      str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+      v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, n, true);
+      for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+      const a = (this.silent = new Audio(URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }))));
+      a.loop = true; a.preload = 'auto'; a.setAttribute('playsinline', ''); a.setAttribute('x-webkit-airplay', 'deny');
+    }
+    if (this.silent.paused) void this.silent.play().catch(() => {});
+  }
+  /** Is sound actually running? Used by the sound test in Settings. */
+  get running() { return !!this.ctx && this.ctx.state === 'running'; }
+  /** A loud, unmistakable test sound. */
+  test() { this.unlock(); if (!this.ctx) return; [330, 440, 554, 659].forEach((f, i) => this.tone(0.35, f, f, 0.3, 'triangle', this.master, i * 0.16)); this.roar(); }
+
   setVolume(v: number) { this.volume = v; if (this.ctx) this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05); }
-  setAmbient(on: boolean) { if (this.ctx) this.drone.gain.setTargetAtTime(on ? 0.55 : 0.12, this.ctx.currentTime, 0.8); }
+  private ambientOn = false;
+  setAmbient(on: boolean) { this.ambientOn = on; if (this.ctx) this.drone.gain.setTargetAtTime(on ? 0.55 : 0.3, this.ctx.currentTime, 0.8); }
 
   private panner(): PannerNode {
     const p = this.ctx!.createPanner();
@@ -93,8 +130,9 @@ export class GameAudio {
   bobbyStep(pos: { x: number; y: number; z: number }, run: boolean) {
     if (!this.ctx) return;
     const d = this.out(pos);
-    this.tone(0.22, 70, 30, run ? 1.0 : 0.75, 'sine', d);
-    this.noise(0.14, 260, 0.8, run ? 0.55 : 0.35, 'lowpass', d);
+    this.tone(0.3, 62, 24, run ? 1.5 : 1.1, 'sine', d);
+    this.noise(0.16, 240, 0.8, run ? 0.8 : 0.5, 'lowpass', d);
+    this.noise(0.05, 2600, 3, 0.18, 'bandpass', d, 0.03);     // claws on the floor
   }
   heartbeat() {
     if (!this.ctx) return;
@@ -186,6 +224,45 @@ export class GameAudio {
   }
   /** His bat dragging along the floor while he searches. */
   scrape(pos: { x: number; y: number; z: number }) { if (this.ctx) this.noise(0.5, 1700, 5, 0.3, 'bandpass', this.out(pos), 0, 1200); }
+  /** The noise he makes when he sees you. */
+  screech(pos?: { x: number; y: number; z: number }) {
+    if (!this.ctx) return;
+    const d = this.out(pos), ctx = this.ctx, t = ctx.currentTime;
+    for (const [f0, f1, g] of [[520, 1900, 0.3], [777, 2650, 0.22], [1210, 3300, 0.14]] as const) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + 0.25); o.frequency.exponentialRampToValueAtTime(f0 * 0.8, t + 1.3);
+      const w = ctx.createOscillator(); w.frequency.value = 37; const wg = ctx.createGain(); wg.gain.value = f0 * 0.25; w.connect(wg); wg.connect(o.frequency);
+      const gn = ctx.createGain(); gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(g, t + 0.04); gn.gain.setValueAtTime(g, t + 0.9); gn.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+      o.connect(gn); gn.connect(d); o.start(t); w.start(t); o.stop(t + 1.5); w.stop(t + 1.5);
+    }
+    this.noise(1.3, 3200, 0.7, 0.5, 'bandpass', d, 0, 1400);
+    this.tone(1.4, 55, 30, 0.7, 'sawtooth', d, 0, 0.05);
+  }
+  /** A dry clicking in his throat, slowing down. You hear it when he is close and looking. */
+  croak(pos: { x: number; y: number; z: number }) {
+    if (!this.ctx) return;
+    const d = this.out(pos);
+    let t = 0;
+    for (let i = 0; i < 16; i++) { this.noise(0.022, 700 + i * 25, 9, 0.9, 'bandpass', d, t); this.tone(0.03, 150, 95, 0.35, 'square', d, t); t += 0.035 + i * 0.008; }
+  }
+  /** Something laughing, somewhere else in the building. */
+  giggle() {
+    if (!this.ctx) return;
+    const pan = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
+    const dest: AudioNode = pan ?? this.master;
+    if (pan) { pan.pan.value = Math.random() < 0.5 ? -0.9 : 0.9; pan.connect(this.master); }
+    for (let i = 0; i < 6; i++) { const f = 560 - i * 38; this.tone(0.11, f, f * 0.82, 0.09, 'triangle', dest, i * 0.15 + Math.random() * 0.02); this.tone(0.11, f * 0.503, f * 0.41, 0.07, 'sawtooth', dest, i * 0.15); }
+  }
+  /** A fist on a locker door. */
+  bang(pos: { x: number; y: number; z: number }) {
+    if (!this.ctx) return;
+    const d = this.out(pos);
+    for (let i = 0; i < 3; i++) { this.tone(0.2, 95, 38, 1.2, 'sine', d, i * 0.24); this.noise(0.12, 2300, 4, 0.8, 'bandpass', d, i * 0.24); this.noise(0.1, 300, 1, 0.9, 'lowpass', d, i * 0.24); }
+  }
+  /** Breath right against your ear. */
+  whisper() {
+    if (!this.ctx) return;
+    for (let i = 0; i < 5; i++) this.noise(0.16 + Math.random() * 0.1, 2600 + Math.random() * 1800, 2.5, 0.13, 'bandpass', this.master, i * 0.2 + Math.random() * 0.05);
+  }
   click() { if (this.ctx) this.tone(0.05, 700, 500, 0.08, 'triangle', this.master); }
 
   /** Called every frame with how the world sounds right now. */

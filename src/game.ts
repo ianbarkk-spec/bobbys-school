@@ -61,6 +61,7 @@ export class Game {
   private itemMeshes: THREE.Group[] = []; private decoyMeshes: THREE.Group[] = []; private debris = new Map<number, THREE.Group>();
   private scareT = 0; private scare = { x: 0, y: 0, z: 0, yaw: 0 }; private humT = 0; private humStep = 0; private scrapeT = 0;
   private warnSpot = -1; private blindT = 0; private nearBobby = 0;
+  private blackT = 0; private croakT = 5; private hauntT = 45; private ghost!: BobbyModel; private ghostT = 0; private ghostState: any = null;
   onNote: (n: number) => void = () => {};
   private pendingEv: Ev[] = []; private snapT = 0; private poseT = 0;
   private prevPos: { x: number; z: number }[] = [];
@@ -93,6 +94,7 @@ export class Game {
     this.scene.add(this.world.root);
     this.bobbyModel = new BobbyModel(this.world.textures.fur);
     this.scene.add(this.bobbyModel.root);
+    this.ghost = new BobbyModel(this.world.textures.fur); this.ghost.ghost = true; this.ghost.root.visible = false; this.scene.add(this.ghost.root);
     for (const c of [0x2f6fd0, 0x2fa05a, 0xc9a227]) { const m = new PlayerModel(c); this.playerModels.push(m); this.scene.add(m.root); }
     const ballGeo = new THREE.SphereGeometry(0.2, 10, 8), ballMat = new THREE.MeshLambertMaterial({ color: 0xd0301c, emissive: 0x300400 });
     for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(ballGeo, ballMat); b.visible = false; b.castShadow = true; this.balls.push(b); this.scene.add(b); }
@@ -141,7 +143,8 @@ export class Game {
     this.prevPos = s.players.map(p => ({ x: p.x, z: p.z }));
     this.pendingEv = []; this.endShown = false; this.shake = 0; this.powerFx = 0; this.hintT = 0; this.hints.clear();
     this.lerpB = new Lerper(); this.lerpP = [new Lerper(), new Lerper(), new Lerper()];
-    this.scareT = 0; this.warnSpot = -1; this.blindT = 0; this.bobbyModel.scare = 0;
+    this.scareT = 0; this.warnSpot = -1; this.blindT = 0; this.bobbyModel.scare = 0; this.blackT = 0; this.ghostT = 0; this.hauntT = 40 + Math.random() * 30;
+    this.ghostState = { ...s.bobby, st: 'alert', act: '', alert: 1, duck: false };
     for (const m of this.itemMeshes) this.world.root.remove(m);
     this.itemMeshes = s.items.map(it => { const m = makeItemMesh(it.kind); const pl = this.map.itemPlaces[it.place]; m.position.set(pl.x, pl.y + 0.45, pl.z); this.world.root.add(m); return m; });
     for (const d of this.debris.values()) this.world.root.remove(d);
@@ -310,7 +313,8 @@ export class Game {
     // jump scare: for a moment the camera is held on Bobby's face
     if (this.scareT > 0) {
       this.scareT -= dt;
-      cx = this.scare.x; cy = this.scare.y; cz = this.scare.z; yaw = this.scare.yaw; pitch = 0.4; this.shake = Math.max(this.shake, 0.55);
+      cx = this.scare.x; cy = this.scare.y; cz = this.scare.z; yaw = this.scare.yaw; pitch = 0.06; this.shake = Math.max(this.shake, 0.55);
+      this.ui.bodyClass('scare', this.scareT > 0);
       if (this.scareT <= 0) { this.bobbyModel.scare = 0; this.ui.flash(); }
     }
     this.shake = Math.max(0, this.shake - dt * 1.6);
@@ -325,8 +329,10 @@ export class Game {
     // the torch stutters when he is close
     const flick = (1 - (Math.sin(this.time * 47) > 0.985 ? 0.5 : 0) - Math.sin(this.time * 9.1) * 0.03) * (this.nearBobby > 0.45 && Math.sin(this.time * 23) + Math.sin(this.time * 57) > 0.7 ? 0.25 : 1);
     const lightOn = !bob && me.light && self!.st === 'active';
-    this.torch.intensity = this.scareT > 0 ? 9 : lightOn ? 13 * flick : 0;
-    this.spill.intensity = lightOn ? 0.9 * flick : 0;
+    this.blackT = Math.max(0, this.blackT - dt);
+    const black = this.blackT > 0.35 ? 0 : this.blackT > 0 ? (Math.sin(this.time * 80) > 0 ? 1 : 0) : 1;   // every light dies for a moment when he finds you
+    this.torch.intensity = this.scareT > 0 ? 3.5 : lightOn ? 13 * flick * black : 0;
+    this.spill.intensity = lightOn ? 0.9 * flick * black : 0;
     this.hidingNow = hiding;
     this.bobbyEyes.intensity = bob ? 14 : 0;
 
@@ -361,12 +367,15 @@ export class Game {
     let bx = netB ? this.lerpB.x : b.x, bz = netB ? this.lerpB.z : b.z, byaw = netB ? this.lerpB.yaw : b.yaw, by = netB ? this.lerpB.y : b.y;
     if (this.scareT > 0) {
       // for the jump scare he is put right in front of the camera
-      const sc = this.scare; bx = sc.x + fwdX(sc.yaw) * 1.7; bz = sc.z + fwdZ(sc.yaw) * 1.7; by = sc.y - 1.62; byaw = sc.yaw + Math.PI; this.bobbyModel.scare = 1;
+      const sc = this.scare; bx = sc.x + fwdX(sc.yaw) * 2.0; bz = sc.z + fwdZ(sc.yaw) * 2.0; by = sc.y - 1.62 - 1.3; byaw = sc.yaw + Math.PI; this.bobbyModel.scare = 1;   // sunk so his face is level with yours
     }
-    this.bobbyModel.update(dt, b, bx, by, bz, byaw, t, meBobby);
+    this.bobbyModel.update(dt, b, bx, by, bz, byaw, t, meBobby, cam);
+    this.haunt(dt, bx, bz);
     if (this.running && !meBobby && this.scareT <= 0 && dist(cam.x, cam.z, bx, bz) < 40) {
       const bp = { x: bx, y: b.y + 1.6, z: bz };
-      if (this.bobbyModel.stepped) this.audio.bobbyStep(bp, b.run);
+      const dB = dist(cam.x, cam.z, bx, bz);
+      if (this.bobbyModel.stepped) { this.audio.bobbyStep(bp, b.run); if (dB < 11) this.shake = Math.max(this.shake, (b.run ? 0.42 : 0.3) * (1 - dB / 11)); }   // you feel him coming
+      if ((b.st === 'search' || b.st === 'investigate' || b.st === 'alert') && dB < 14 && (this.croakT -= dt) <= 0) { this.croakT = 3.5 + Math.random() * 4; this.audio.croak(bp); }
       // he hums to himself on patrol, and drags the bat while he searches
       if (b.st === 'patrol' && (this.humT -= dt) <= 0) { this.humT = 0.62; this.audio.hum(bp, this.humStep++); }
       if (b.st === 'search' && b.moving && (this.scrapeT -= dt) <= 0) { this.scrapeT = 1.3; this.audio.scrape(bp); }
@@ -408,7 +417,7 @@ export class Game {
     this.dip = Math.max(0, this.dip - dt);
     // the lights fail around Bobby
     const fear = this.running && this.nearBobby > 0.15 && Math.sin(t * 19) + Math.sin(t * 43.3) + Math.sin(t * 7.7) > 1.6 - this.nearBobby * 1.6 ? 0.12 : 1;
-    const strobe = (this.powerFx > 0 ? (Math.sin(t * 61) + Math.sin(t * 37.7) > 0.2 ? 1 : 0.08) : 1) * fear;
+    const strobe = (this.powerFx > 0 ? (Math.sin(t * 61) + Math.sin(t * 37.7) > 0.2 ? 1 : 0.08) : 1) * fear * (this.running && this.blackT > 0.35 ? 0 : this.ghostT > 0 ? 0.1 : 1);
     const steady = (this.dip > 0 ? 0.25 : 1) * (1 - 0.04 * Math.sin(t * 140)) * strobe;
     const bad = (Math.sin(t * 31) + Math.sin(t * 17.3) + Math.sin(t * 5.1) > 0.9 ? 0.08 : 1) * strobe;
     const level: Record<string, number> = {
@@ -534,8 +543,14 @@ export class Game {
           else { au.bounce(bpos); ui.toast('Your teammate was caught.', 'bad'); }
           break;
         case 'respawn': if (e.p === myId) ui.toast('You came round in a safe room. You are protected for a few seconds.', 'good', 4); break;
-        case 'spotted': if (!bob) { au.sting(); if (e.p === myId) this.shake = Math.max(this.shake, 0.35); } break;
-        case 'sniff': au.sniff({ x: this.map.spots[e.spot].ax, y: s.bobby.y + 1.5, z: this.map.spots[e.spot].az }); break;
+        case 'spotted': if (!bob) { au.sting(); au.screech(bpos); if (e.p === myId) { this.shake = Math.max(this.shake, 0.6); this.blackT = 1.1; } } break;
+        case 'sniff': {
+          const sp = this.map.spots[e.spot], at = { x: sp.ax, y: s.bobby.y + 1.5, z: sp.az };
+          au.sniff(at); au.croak(at);
+          // if it is your hiding place he is breathing on, he tries the door
+          if (!bob && s.players[myId]?.spot === e.spot) setTimeout(() => { if (this.running) { au.bang(at); this.shake = Math.max(this.shake, 0.7); au.whisper(); } }, 900);
+          break;
+        }
         case 'taunt': au.roar(bob ? undefined : bpos); break;
         case 'door': { const g = this.map.gaps[e.id]; au.door({ x: g.x, y: g.y + 1, z: g.z }, e.open); break; }
         case 'locked': if (e.p === myId) { au.deny(); ui.toast(`Locked. Find ${e.need} more ${e.need === 1 ? 'fuse' : 'fuses'}.`, 'bad'); } break;
@@ -602,6 +617,35 @@ export class Game {
           break;
         }
       }
+    }
+  }
+
+  /**
+   * Things that are not really there. When the real Bobby is far away, now and then there is a laugh from nowhere,
+   * or the lights dip and a shape with two eyes is standing at the end of the corridor. It is gone when they come back.
+   */
+  private haunt(dt: number, bx: number, bz: number) {
+    const c = this.cfg, cam = this.camera;
+    if (this.ghostT > 0) {
+      this.ghostT -= dt;
+      const g = this.ghost.root.position;
+      this.ghost.update(dt, this.ghostState, g.x, g.y, g.z, Math.atan2(-(cam.position.x - g.x), -(cam.position.z - g.z)), this.time, false, cam.position);
+      if (this.ghostT <= 0) this.ghost.root.visible = false;
+      return;
+    }
+    if (!this.running || !c || c.role === 'bobby' || this.paused || this.sim.state.phase !== 'play') return;
+    const p = this.sim.state.players[c.id];
+    if (!p || p.st !== 'active' || p.inSafe >= 0 || (this.hauntT -= dt) > 0) return;
+    this.hauntT = 35 + Math.random() * 55;
+    if (dist(cam.position.x, cam.position.z, bx, bz) < 24) return;            // never while the real one is near: that would be unfair
+    this.audio.giggle();
+    // try to stand a phantom in plain view, well down the corridor
+    const yaw = cam.rotation.y;
+    for (const d of [16, 13, 10]) {
+      const x = cam.position.x + fwdX(yaw) * d, z = cam.position.z + fwdZ(yaw) * d;
+      if (!this.sim.navB.isWalkable(x, z) || !this.sim.losClear(cam.position.x, cam.position.z, x, z)) continue;
+      this.ghost.root.position.set(x, floorY(this.map, x, z), z); this.ghost.root.visible = true; this.ghostT = 0.55; this.audio.whisper();
+      break;
     }
   }
 

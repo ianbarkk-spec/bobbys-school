@@ -336,3 +336,15 @@ Known limits:
 - Bobby's nursery tune, the item models and the wreckage are simple. They are easy to improve.
 - Tested in desktop Chromium with emulated touch and three tabs for multiplayer. Not yet tested on a real
   iPhone or over a real network connection.
+
+### Later changes
+
+- **Bobby redesigned to be frightening.** Gaunt and too tall, arms to the floor, a head that is mostly needle
+  teeth, black sockets with pinprick eyes that follow the player, a seam down the belly that opens. He moves in
+  stop-motion jerks on patrol and gallops on all fours in a chase. Seeing you kills every light for a second and
+  he screeches. His footsteps shake the screen. He clicks in his throat when searching nearby, and bangs on a
+  hiding place that has someone in it. When he is far away there are occasional laughs and a half-second phantom
+  at the end of a corridor. Still no blood or gore.
+- **Sound on iPad and iPhone.** Audio is unlocked on every kind of tap, resumed after the app is backgrounded,
+  and a silent media track keeps the mute switch from silencing it. Settings has a Test sound button, and the
+  menu has a low drone so it is obvious at once whether sound works.

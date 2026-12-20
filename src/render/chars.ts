@@ -11,152 +11,207 @@ function joint(parent: THREE.Object3D, x: number, y: number, z: number): THREE.G
   const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g;
 }
 
-/** Bobby: 2.6 m of orange menace. Front of the model is +z. */
+/**
+ * Bobby. A mascot costume nobody is wearing: too tall, too thin, arms that reach the floor, a head that is mostly teeth,
+ * black sockets with pinprick eyes that follow you, and a seam down the belly that opens. On patrol he moves in jerks,
+ * like stop-motion. When he has seen you he drops onto all fours and gallops. Front of the model is +z.
+ */
 export class BobbyModel {
   readonly root = new THREE.Group();
-  private hips: THREE.Group; private chest: THREE.Group; private head: THREE.Group; private jaw: THREE.Group;
+  private hips: THREE.Group; private chest: THREE.Group; private neck: THREE.Group; private head: THREE.Group; private jaw: THREE.Group;
   private armL: THREE.Group; private armR: THREE.Group; private foreL: THREE.Group; private foreR: THREE.Group;
   private legL: THREE.Group; private legR: THREE.Group; private shinL: THREE.Group; private shinR: THREE.Group;
-  private ball: THREE.Mesh; private eyeMat: THREE.MeshBasicMaterial; private mawMat!: THREE.MeshBasicMaterial; readonly light: THREE.PointLight;
-  private twitch = 0; private twitchT = 2; private twitchDir = 1;
-  /** Set by the game during a jump scare: mouth wide, arms out. */
+  private lipL: THREE.Mesh; private lipR: THREE.Mesh; private pupils: THREE.Mesh[] = [];
+  private ball: THREE.Mesh; private bat: THREE.Mesh; private eyeMat: THREE.MeshBasicMaterial; private mawMat: THREE.MeshBasicMaterial; readonly light: THREE.PointLight;
+  private phase = 0; private duck = 0; private crawl = 0; private lastX = 0; private lastZ = 0; private speed = 0;
+  private twitch = 0; private twitchT = 2; private twitchDir = 1; private headYaw = 0; private headPitch = 0; private tilt = 0;
+  private lastStep = 0; private local = new THREE.Vector3();
+  stepped = false;      // set for one frame whenever a foot (or hand) lands
+  /** Set by the game during a jump scare: everything open. */
   scare = 0;
-  private phase = 0; private duck = 0; private lastX = 0; private lastZ = 0; private speed = 0;
-  stepped = false;      // set for one frame whenever a foot lands (drives the footstep sound)
-  private lastStep = 0;
+  /** A phantom is only a shape and two eyes. */
+  ghost = false;
 
   constructor(fur: THREE.Texture) {
-    const orange = lam(0xf0780f, { map: fur }), dark = lam(0xa8480a, { map: fur }), belly = lam(0xffa24a, { map: fur });
-    const claw = lam(0x1a1410), tooth = lam(0xe8e2c8), mouth = lam(0x140606);
-    this.eyeMat = new THREE.MeshBasicMaterial({ color: 0xffe9a0, fog: false });
+    const orange = lam(0xd9610a, { map: fur }), dark = lam(0x7a3206, { map: fur }), pale = lam(0xe89a55, { map: fur });
+    const black = lam(0x050303), claw = lam(0x0d0a08), tooth = lam(0xd9d2b4);
+    this.eyeMat = new THREE.MeshBasicMaterial({ color: 0xfff4c8, fog: false });
+    this.mawMat = new THREE.MeshBasicMaterial({ color: 0x1a0300, fog: false });
 
-    this.hips = joint(this.root, 0, 1.22, 0);
-    this.hips.add(part(new THREE.BoxGeometry(0.85, 0.4, 0.6), dark, 0, 0, 0));
-    this.chest = joint(this.hips, 0, 0.15, 0);
-    // hunched barrel body, wide shoulders
-    const torso = part(new THREE.CylinderGeometry(0.62, 0.5, 0.95, 8), orange, 0, 0.5, 0); torso.scale.z = 0.78; this.chest.add(torso);
-    const gut = part(new THREE.SphereGeometry(0.46, 8, 6), belly, 0, 0.3, 0.22); gut.scale.set(1, 1.05, 0.7); this.chest.add(gut);
-    this.chest.add(part(new THREE.BoxGeometry(1.5, 0.34, 0.6), orange, 0, 0.92, -0.02));
-    for (let i = 0; i < 4; i++) this.chest.add(part(new THREE.ConeGeometry(0.1, 0.32, 4), dark, 0, 0.35 + i * 0.22, -0.42 - (i === 3 ? -0.05 : 0)).rotateX(-1.2)); // spines down the back
+    this.hips = joint(this.root, 0, 1.25, 0);
+    this.hips.add(part(new THREE.BoxGeometry(0.62, 0.3, 0.44), dark, 0, 0, 0));
+    this.chest = joint(this.hips, 0, 0.12, 0);
+    // starved torso, wide bony shoulders, a hump
+    const torso = part(new THREE.CylinderGeometry(0.5, 0.27, 1.0, 7), orange, 0, 0.5, 0); torso.scale.z = 0.68; this.chest.add(torso);
+    this.chest.add(part(new THREE.BoxGeometry(1.5, 0.22, 0.44), orange, 0, 0.98, -0.02));
+    const hump = part(new THREE.SphereGeometry(0.4, 7, 5), dark, 0, 0.92, -0.24); hump.scale.set(1.3, 0.8, 0.9); this.chest.add(hump);
+    for (let i = 0; i < 6; i++) this.chest.add(part(new THREE.ConeGeometry(0.07, 0.38, 4), dark, 0, 0.2 + i * 0.17, -0.36 - Math.sin(i * 0.6) * 0.08).rotateX(-1.25));
+    for (let i = 0; i < 4; i++) for (const sx of [-1, 1]) this.chest.add(part(new THREE.BoxGeometry(0.3, 0.035, 0.05), dark, sx * 0.2, 0.34 + i * 0.13, 0.24 - i * 0.012).rotateZ(sx * 0.25));  // ribs
+    // the seam down the belly, and what is behind it
+    this.chest.add(part(new THREE.BoxGeometry(0.3, 0.6, 0.05), this.mawMat, 0, 0.42, 0.2));
+    for (let i = 0; i < 6; i++) for (const sx of [-1, 1]) this.chest.add(part(new THREE.ConeGeometry(0.028, 0.15, 4), tooth, sx * 0.1, 0.18 + i * 0.095, 0.235).rotateZ(sx * Math.PI / 2));
+    this.lipL = part(new THREE.BoxGeometry(0.17, 0.66, 0.07), pale, 0.085, 0.42, 0.25); this.lipR = part(new THREE.BoxGeometry(0.17, 0.66, 0.07), pale, -0.085, 0.42, 0.25);
+    this.chest.add(this.lipL, this.lipR);
 
-    this.head = joint(this.chest, 0, 1.08, 0.12);
-    this.head.add(part(new THREE.BoxGeometry(0.84, 0.58, 0.66), orange, 0, 0.24, 0));
-    this.head.add(part(new THREE.BoxGeometry(0.9, 0.11, 0.2), dark, 0, 0.5, 0.3).rotateX(0.25));  // heavy brow
-    const socket = lam(0x100402);
+    // a neck that is too long, and a head that is mostly mouth
+    this.neck = joint(this.chest, 0, 1.06, 0.06);
+    this.neck.add(part(new THREE.CylinderGeometry(0.11, 0.15, 0.36, 6), dark, 0, 0.16, 0));
+    this.head = joint(this.neck, 0, 0.34, 0.04);
+    this.head.add(part(new THREE.BoxGeometry(0.98, 0.46, 0.74), orange, 0, 0.3, 0));
+    this.head.add(part(new THREE.BoxGeometry(0.9, 0.2, 0.5), this.mawMat, 0, 0.0, 0.1));
     for (const s of [-1, 1]) {
-      this.head.add(part(new THREE.BoxGeometry(0.24, 0.17, 0.04), socket, s * 0.22, 0.36, 0.325));
-      this.head.add(part(new THREE.SphereGeometry(0.075, 8, 6), this.eyeMat, s * 0.22, 0.355, 0.335));
-      this.head.add(part(new THREE.ConeGeometry(0.11, 0.36, 4), dark, s * 0.36, 0.66, -0.05).rotateZ(-s * 0.5)); // ears
+      const socket = part(new THREE.SphereGeometry(0.17, 8, 6), black, s * 0.25, 0.34, 0.33); socket.scale.set(1, 1.15, 0.45); this.head.add(socket);
+      const pupil = part(new THREE.SphereGeometry(0.034, 6, 5), this.eyeMat, s * 0.25, 0.34, 0.41); pupil.castShadow = false; this.head.add(pupil); this.pupils.push(pupil);
     }
-    this.head.add(part(new THREE.BoxGeometry(0.7, 0.13, 0.06), mouth, 0, 0.07, 0.33));           // wide grin
-    this.mawMat = new THREE.MeshBasicMaterial({ color: 0x300800, fog: false });
-    this.head.add(part(new THREE.BoxGeometry(0.6, 0.2, 0.3), this.mawMat, 0, -0.02, 0.14));      // the glow at the back of his throat
-    for (let i = 0; i < 8; i++) this.head.add(part(new THREE.ConeGeometry(0.04, 0.13, 4), tooth, -0.28 + i * 0.08, 0.085, 0.34).rotateX(Math.PI));
-    this.jaw = joint(this.head, 0, 0.0, 0.05);
-    this.jaw.add(part(new THREE.BoxGeometry(0.78, 0.16, 0.6), dark, 0, -0.07, 0.02));
-    for (let i = 0; i < 7; i++) this.jaw.add(part(new THREE.ConeGeometry(0.04, 0.12, 4), tooth, -0.24 + i * 0.08, 0.05, 0.3));
+    this.head.add(part(new THREE.ConeGeometry(0.12, 0.44, 4), dark, 0.38, 0.72, -0.08).rotateZ(-0.45));
+    this.head.add(part(new THREE.ConeGeometry(0.1, 0.2, 4), dark, -0.38, 0.6, -0.08).rotateZ(1.3));   // the other ear is torn and hangs
+    // needle teeth all the way round the upper jaw
+    for (let i = 0; i < 13; i++) this.head.add(part(new THREE.ConeGeometry(0.03, 0.2 + (i % 3) * 0.06, 4), tooth, -0.42 + i * 0.07, 0.0, 0.36).rotateX(Math.PI));
+    for (let i = 0; i < 5; i++) for (const s of [-1, 1]) this.head.add(part(new THREE.ConeGeometry(0.03, 0.2 + (i % 2) * 0.07, 4), tooth, s * 0.46, 0.0, 0.3 - i * 0.12).rotateX(Math.PI));
+    this.jaw = joint(this.head, 0, 0.02, -0.3);
+    this.jaw.add(part(new THREE.BoxGeometry(0.94, 0.12, 0.72), dark, 0, -0.07, 0.34));
+    for (let i = 0; i < 12; i++) this.jaw.add(part(new THREE.ConeGeometry(0.03, 0.18 + (i % 3) * 0.05, 4), tooth, -0.385 + i * 0.07, 0.07, 0.66));
+    for (let i = 0; i < 5; i++) for (const s of [-1, 1]) this.jaw.add(part(new THREE.ConeGeometry(0.03, 0.17, 4), tooth, s * 0.43, 0.07, 0.58 - i * 0.12));
 
     const arm = (s: number) => {
-      const sh = joint(this.chest, s * 0.82, 0.9, 0);
-      sh.add(part(new THREE.CylinderGeometry(0.17, 0.14, 0.72, 6), orange, 0, -0.36, 0));
-      const fore = joint(sh, 0, -0.72, 0);
-      fore.add(part(new THREE.CylinderGeometry(0.14, 0.17, 0.7, 6), dark, 0, -0.35, 0));
-      fore.add(part(new THREE.BoxGeometry(0.3, 0.26, 0.3), orange, 0, -0.8, 0));
-      for (let i = 0; i < 4; i++) fore.add(part(new THREE.ConeGeometry(0.04, 0.34, 4), claw, -0.13 + i * 0.085, -1.06, 0.08 + (i % 2) * 0.03).rotateX(Math.PI - 0.25));
+      const sh = joint(this.chest, s * 0.78, 0.96, 0);
+      sh.add(part(new THREE.CylinderGeometry(0.11, 0.085, 0.86, 5), orange, 0, -0.43, 0));
+      const fore = joint(sh, 0, -0.86, 0);
+      fore.add(part(new THREE.CylinderGeometry(0.085, 0.12, 0.9, 5), dark, 0, -0.45, 0));
+      fore.add(part(new THREE.BoxGeometry(0.26, 0.22, 0.24), orange, 0, -0.98, 0));
+      for (let i = 0; i < 4; i++) fore.add(part(new THREE.ConeGeometry(0.032, 0.5, 4), claw, -0.1 + i * 0.066, -1.3, 0.06 + (i % 2) * 0.04).rotateX(Math.PI - 0.2));
       return { sh, fore };
     };
     const L = arm(1), R = arm(-1);
     this.armL = L.sh; this.foreL = L.fore; this.armR = R.sh; this.foreR = R.fore;
-    // bat in the right hand, dodgeball in the left
-    const bat = part(new THREE.CylinderGeometry(0.075, 0.035, 1.25, 7), lam(0x6b4a2a), 0, -0.85, 0.6); bat.rotation.x = Math.PI / 2; this.foreR.add(bat);
-    this.ball = part(new THREE.SphereGeometry(0.2, 10, 8), lam(0xc0281c, { flatShading: false }), 0, -0.98, 0.12); this.foreL.add(this.ball);
+    this.bat = part(new THREE.CylinderGeometry(0.075, 0.035, 1.25, 7), lam(0x4a3018), 0, -1.0, 0.6); this.bat.rotation.x = Math.PI / 2; this.foreR.add(this.bat);
+    this.ball = part(new THREE.SphereGeometry(0.2, 10, 8), lam(0xa01c12, { flatShading: false }), 0, -1.12, 0.14); this.foreL.add(this.ball);
 
     const leg = (s: number) => {
-      const hip = joint(this.hips, s * 0.27, -0.12, 0);
-      hip.add(part(new THREE.CylinderGeometry(0.2, 0.16, 0.56, 6), orange, 0, -0.28, 0));
-      const shin = joint(hip, 0, -0.56, 0);
-      shin.add(part(new THREE.CylinderGeometry(0.15, 0.13, 0.5, 6), dark, 0, -0.25, 0));
-      shin.add(part(new THREE.BoxGeometry(0.3, 0.12, 0.5), orange, 0, -0.5, 0.1));
+      const hip = joint(this.hips, s * 0.22, -0.1, 0);
+      hip.add(part(new THREE.CylinderGeometry(0.15, 0.1, 0.6, 5), orange, 0, -0.3, 0));
+      const shin = joint(hip, 0, -0.6, 0);
+      shin.add(part(new THREE.CylinderGeometry(0.1, 0.08, 0.54, 5), dark, 0, -0.27, 0));
+      shin.add(part(new THREE.BoxGeometry(0.22, 0.1, 0.46), orange, 0, -0.52, 0.12));
+      for (let i = 0; i < 3; i++) shin.add(part(new THREE.ConeGeometry(0.028, 0.16, 4), claw, -0.07 + i * 0.07, -0.54, 0.4).rotateX(Math.PI / 2));
       return { hip, shin };
     };
     const LL = leg(1), RL = leg(-1);
     this.legL = LL.hip; this.shinL = LL.shin; this.legR = RL.hip; this.shinR = RL.shin;
 
-    this.light = new THREE.PointLight(0xff7a20, 0, 7, 1.6);
+    this.light = new THREE.PointLight(0xff5a10, 0, 7, 1.6);
     this.light.position.set(0, 2.2, 0.5); this.root.add(this.light);
   }
 
-  update(dt: number, b: BobbyState, x: number, y: number, z: number, yaw: number, time: number, firstPerson: boolean) {
+  /** look: the point his eyes are drawn to (the camera), or null. */
+  update(dt: number, b: BobbyState, x: number, y: number, z: number, yaw: number, time: number, firstPerson: boolean, look: THREE.Vector3 | null = null) {
     this.root.visible = !firstPerson;
     this.root.position.set(x, y, z); this.root.rotation.y = yaw + Math.PI;
     const sp = Math.hypot(x - this.lastX, z - this.lastZ) / Math.max(dt, 1e-3);
     this.lastX = x; this.lastZ = z;
-    this.speed += (Math.min(sp, 6) - this.speed) * Math.min(1, dt * 8);
-    const v = this.speed, run = v > 3.4;
-    this.phase += dt * (2.2 + v * 1.55) * (v > 0.2 ? 1 : 0);
-    const s = Math.sin(this.phase), c = Math.cos(this.phase), amp = Math.min(1, v / 2.2) * (run ? 0.85 : 0.55);
+    this.speed += (Math.min(sp, 7) - this.speed) * Math.min(1, dt * 8);
+    const v = this.speed, frozen = b.st === 'frozen', stun = b.st === 'stunned', hunting = b.st === 'chase';
+    const acting = !!b.act || this.scare > 0;
+    // on all fours when he is after you
+    this.crawl += ((hunting && !acting && !stun ? 1 : 0) - this.crawl) * Math.min(1, dt * 6);
+    const cr = this.crawl;
+    this.phase += dt * (2.2 + v * (1.5 + cr * 0.5)) * (v > 0.2 ? 1 : 0);
+    // stop-motion: outside a chase his pose only changes ten times a second
+    const tq = hunting || acting ? time : Math.floor(time * 10) / 10;
+    const ph = hunting ? this.phase : Math.floor(this.phase * 2.4) / 2.4;
+    const s = Math.sin(ph), c = Math.cos(ph), amp = Math.min(1, v / 2.2) * (0.55 + cr * 0.45);
     const stepIdx = Math.floor(this.phase / Math.PI);
     this.stepped = v > 0.3 && stepIdx !== this.lastStep; this.lastStep = stepIdx;
 
     this.duck += ((b.duck ? 1 : 0) - this.duck) * Math.min(1, dt * 7);
-    const dk = this.duck, frozen = b.st === 'frozen', stun = b.st === 'stunned';
-    const breathe = Math.sin(time * 1.7) * 0.02;
+    const dk = this.duck * (1 - cr), breathe = Math.sin(tq * 1.7) * 0.03;
 
     // legs
-    this.legL.rotation.x = s * amp + dk * -0.75; this.legR.rotation.x = -s * amp + dk * -0.75;
-    this.shinL.rotation.x = Math.max(0, -c) * amp * 1.1 + dk * 1.4; this.shinR.rotation.x = Math.max(0, c) * amp * 1.1 + dk * 1.4;
-    this.hips.position.y = 1.22 - dk * 0.42 + Math.abs(c) * 0.05 * amp - (stun ? 0.12 : 0);
-    // body: hunched, leaning into a run, bent double under a doorway
-    this.chest.rotation.x = 0.16 + (run ? 0.22 : 0) + dk * 0.55 + breathe + (stun ? 0.5 : 0) + (frozen ? 0.3 : 0);
-    this.chest.rotation.z = s * 0.05 * amp;
-    this.chest.rotation.y = -s * 0.12 * amp;
-    // head
-    let hy = 0, hx = -0.1 - dk * 0.35;
-    if (b.st === 'listen' || b.st === 'investigate' || b.st === 'search') hy = Math.sin(time * 1.3) * 0.5;
-    if (b.st === 'alert') { hx -= 0.15; this.head.rotation.z = 0.25; } else this.head.rotation.z = 0;
-    if (stun) { hy = Math.sin(time * 14) * 0.25; hx = 0.4; }
-    if (frozen) hx = 0.45;
-    // every so often his head snaps to one side, like something adjusting inside the suit
-    if ((this.twitchT -= dt) <= 0 && !frozen) { this.twitchT = 1.5 + Math.random() * 5; this.twitch = 1; this.twitchDir = Math.random() < 0.5 ? -1 : 1; }
-    this.twitch = Math.max(0, this.twitch - dt * 5);
-    const tw = this.twitch > 0 ? Math.sin(this.twitch * Math.PI) * 0.55 * this.twitchDir : 0;
-    if (b.st === 'search' && !b.moving && v < 0.2) { hx += 0.25; this.chest.rotation.x += 0.35; }      // leaning in to peer at a hiding spot
-    if (this.scare > 0) { hx = -0.25; hy = 0; }
-    this.head.rotation.set(hx, hy, this.head.rotation.z + tw);
-    const gape = this.scare > 0 ? 0.95 : b.st === 'chase' ? 0.4 + Math.sin(time * 9) * 0.12 : b.act ? 0.5 : 0.05 + Math.abs(breathe) * 2;
-    this.jaw.rotation.x = gape;
-    this.mawMat.color.setRGB(0.15 + gape * 1.1, 0.03 + gape * 0.3, 0);
+    this.legL.rotation.x = s * amp + dk * -0.75 - cr * 0.5; this.legR.rotation.x = -s * amp + dk * -0.75 - cr * 0.5;
+    this.shinL.rotation.x = Math.max(0, -c) * amp * 1.1 + dk * 1.4 + cr * 0.9; this.shinR.rotation.x = Math.max(0, c) * amp * 1.1 + dk * 1.4 + cr * 0.9;
+    this.hips.position.y = 1.25 - dk * 0.42 - cr * 0.33 + Math.abs(c) * (0.05 + cr * 0.1) * amp - (stun ? 0.15 : 0) - (frozen ? 0.08 : 0);
+    // spine
+    let lean = 0.2 + dk * 0.55 + breathe + (stun ? 0.55 : 0) + (frozen ? 0.5 : 0) + cr * 0.95;
+    let twist = -s * 0.14 * amp, roll = s * 0.06 * amp;
 
-    // arms: swing with the walk unless he is doing something with them
-    let rx = -s * amp * 0.8 + 0.1, lx = s * amp * 0.8 + 0.1, rf = -0.25 - amp * 0.3, lf = -0.25 - amp * 0.3, rz = -0.12, lz = 0.12;
+    // arms hang past his knees; they swing, reach, or become front legs
+    let rx = -s * amp * 0.7 + 0.12, lx = s * amp * 0.7 + 0.12, rf = -0.18 - amp * 0.25, lf = -0.18 - amp * 0.25, rz = -0.1, lz = 0.1;
+    if (cr > 0.02) {
+      const g = cr, reach = -(0.2 + 0.95) - 0.25;
+      rx = rx * (1 - g) + (reach + s * 0.75) * g; lx = lx * (1 - g) + (reach - s * 0.75) * g;
+      rf = rf * (1 - g) + (-0.35 - Math.max(0, c) * 0.5) * g; lf = lf * (1 - g) + (-0.35 - Math.max(0, -c) * 0.5) * g;
+      rz = -0.1 - 0.25 * g; lz = 0.1 + 0.25 * g;
+    }
+    let gape = 0.1 + Math.abs(breathe) * 2, belly = 0;
+    if (hunting) { gape = 0.55 + Math.sin(time * 11) * 0.15; belly = 0.5 + Math.sin(time * 7) * 0.3; }
+    if (b.st === 'alert') { gape = 0.3; belly = 0.25; }
     if (b.act === 'swing') {
       const t = b.actT / C.MELEE_WINDUP;
-      if (t < 1) { rx = -2.7 * t; rf = -0.9 * t; }                      // wind up over the head
-      else { const k = Math.min(1, (t - 1) * 3.5); rx = -2.7 + 3.6 * k; rf = -0.9 + 0.8 * k; this.chest.rotation.x += 0.5 * k; }
+      if (t < 1) { rx = -2.8 * t; rf = -0.8 * t; lean -= 0.2 * t; }
+      else { const k = Math.min(1, (t - 1) * 3.5); rx = -2.8 + 3.9 * k; rf = -0.8 + 0.7 * k; lean += 0.6 * k; }
+      gape = 0.8; belly = 0.8;
     } else if (b.act === 'throw') {
       const t = b.actT / C.THROW_WINDUP;
-      if (t < 1) { lx = 1.2 * t; lf = -1.2 * t; this.chest.rotation.y += 0.5 * t; }
-      else { const k = Math.min(1, (t - 1) * 4); lx = 1.2 - 3.2 * k; lf = -1.2 + 1.1 * k; this.chest.rotation.y += 0.5 - 0.9 * k; }
+      if (t < 1) { lx = 1.2 * t; lf = -1.2 * t; twist += 0.5 * t; }
+      else { const k = Math.min(1, (t - 1) * 4); lx = 1.2 - 3.3 * k; lf = -1.2 + 1.1 * k; twist += 0.5 - 0.9 * k; }
+      gape = 0.6;
     } else if (b.act === 'open') {
       const t = Math.min(1, b.actT / C.OPEN_TIME);
-      rx = lx = -1.5 * Math.min(1, t * 2); rf = lf = -0.3 - Math.sin(t * 20) * 0.2;
+      rx = lx = -1.45 * Math.min(1, t * 2); rf = lf = -0.3 - Math.sin(time * 26) * 0.25; lean += 0.3; gape = 0.95; belly = 1;
     } else if (b.act === 'smash') {
       const t = b.actT / C.SMASH_WINDUP;
-      if (t < 1) { rx = lx = -2.9 * Math.min(1, t * 1.6) + Math.sin(time * 30) * 0.04; rf = lf = -0.6; this.chest.rotation.x -= 0.25 * Math.min(1, t * 1.6); }   // both hands high, shaking with rage
-      else { const k = Math.min(1, (t - 1) * 9); rx = lx = -2.9 + 3.9 * k; rf = lf = -0.6 + 0.5 * k; this.chest.rotation.x += 0.7 * k; }
-    } else if (this.scare > 0) { rx = lx = -1.7; rf = lf = -0.5; rz = -0.6; lz = 0.6; }
-    else if (b.st === 'chase') { rx -= 0.7; rf -= 0.5; }             // bat raised while he runs at you
-    else if (frozen) { rx = lx = 0.2; rf = lf = -0.1; }
+      if (t < 1) { const u = Math.min(1, t * 1.6); rx = lx = -2.95 * u + Math.sin(time * 34) * 0.05; rf = lf = -0.5; lean -= 0.35 * u; }
+      else { const k = Math.min(1, (t - 1) * 9); rx = lx = -2.95 + 4.1 * k; rf = lf = -0.5 + 0.4 * k; lean += 0.8 * k; }
+      gape = 1; belly = 1;
+    } else if (this.scare > 0) { rx = lx = -1.75 + Math.sin(time * 40) * 0.05; rf = lf = -0.55; rz = -0.75; lz = 0.75; lean = 0.35; gape = 1.15; belly = 1; }
+    else if (frozen) { rx = lx = 0.15; rf = lf = -0.05; gape = 0.02; }
+    else if (stun) { gape = 0.7; }
+    if (b.st === 'search' && !b.moving && v < 0.2 && !acting) { lean += 0.45; gape = 0.35 + Math.sin(tq * 9) * 0.1; }   // leaning in to peer at a hiding spot
+
+    this.chest.rotation.set(lean, twist, roll);
     this.armR.rotation.set(rx, 0, rz); this.armL.rotation.set(lx, 0, lz);
     this.foreR.rotation.x = rf; this.foreL.rotation.x = lf;
-    this.ball.visible = b.throwCd <= 0 || (b.act === 'throw' && b.actT < C.THROW_WINDUP);
+    this.jaw.rotation.x = gape;
+    this.lipL.position.x = 0.085 + belly * 0.13; this.lipR.position.x = -0.085 - belly * 0.13;
+    const glow = Math.max(gape, belly);
+    this.mawMat.color.setRGB(0.06 + glow * 0.9, 0.01 + glow * 0.16, 0);
+    this.bat.visible = !this.ghost; this.ball.visible = !this.ghost && (b.throwCd <= 0 || (b.act === 'throw' && b.actT < C.THROW_WINDUP));
 
-    // eyes: dim while frozen, yellow on patrol, burning red when he has seen you
-    const hot = b.st === 'chase' ? 1 : b.alert;
-    if (frozen) this.eyeMat.color.setRGB(0.12, 0.1, 0.08);
-    else this.eyeMat.color.setRGB(1, 0.9 - hot * 0.75, 0.6 - hot * 0.58);
-    this.light.intensity = firstPerson ? 0 : frozen ? 0.4 : 2.2 + hot * 2.5 + Math.sin(time * 20) * 0.15 + (this.scare > 0 ? 6 : 0);
-    this.light.color.setRGB(1, 0.48 - hot * 0.3, 0.12);
+    // head: it finds you and stays on you, whatever the body is doing
+    let wantYaw = 0, wantPitch = -lean * 0.75 + 0.05, wantTilt = 0, track = false;
+    if (look && !frozen && !stun) {
+      this.root.updateMatrixWorld();
+      const l = this.local.copy(look); this.root.worldToLocal(l);
+      const d = Math.hypot(l.x, l.z);
+      track = this.scare > 0 || hunting || b.st === 'alert' || b.alert > 0.05 || d < 7;
+      if (track && d < 30 && l.z > -d * 0.75) {
+        wantYaw = Math.max(-1.5, Math.min(1.5, Math.atan2(l.x, l.z))) - twist;
+        wantPitch = -lean - Math.atan2(l.y - (this.hips.position.y + 1.5 * Math.cos(lean)), Math.max(d, 0.5)) * 1.0;
+        wantTilt = b.st === 'alert' ? 0.55 : hunting ? Math.sin(time * 3) * 0.25 : 0.2;
+      } else track = false;
+    }
+    if (!track) {
+      if (b.st === 'listen' || b.st === 'investigate' || b.st === 'search') wantYaw = Math.sin(tq * 1.3) * 0.9;
+      if (stun) { wantYaw = Math.sin(time * 15) * 0.3; wantPitch = 0.3; }
+      if (frozen) { wantPitch = 0.55; wantTilt = 0.35; }
+    }
+    // he does not turn his head. It snaps.
+    const snap = hunting || this.scare > 0 ? 1 : Math.floor(time * 10) !== Math.floor((time - dt) * 10) ? 0.75 : 0;
+    this.headYaw += (wantYaw - this.headYaw) * snap; this.headPitch += (wantPitch - this.headPitch) * snap; this.tilt += (wantTilt - this.tilt) * snap;
+    if ((this.twitchT -= dt) <= 0 && !frozen) { this.twitchT = 1.2 + Math.random() * 4; this.twitch = 1; this.twitchDir = Math.random() < 0.5 ? -1 : 1; }
+    this.twitch = Math.max(0, this.twitch - dt * 6);
+    const tw = this.twitch > 0 ? Math.sin(this.twitch * Math.PI) * 0.7 * this.twitchDir : 0;
+    this.neck.rotation.set(this.headPitch * 0.5, this.headYaw * 0.5, 0);
+    this.head.rotation.set(this.headPitch * 0.5, this.headYaw * 0.5, this.tilt + tw);
+
+    // eyes: dead while frozen, pale pinpricks on patrol, red and wide when he has you
+    const hot = hunting || this.scare > 0 ? 1 : b.alert;
+    if (frozen) this.eyeMat.color.setRGB(0.05, 0.04, 0.03);
+    else this.eyeMat.color.setRGB(1, 0.95 - hot * 0.85, 0.75 - hot * 0.72);
+    const ps = frozen ? 0.6 : 1 + hot * 0.35;      // pinpricks, even up close
+    for (const p of this.pupils) p.scale.setScalar(ps);
+    this.light.intensity = firstPerson || this.ghost ? 0 : frozen ? 0.25 : 1.4 + hot * 3 + Math.sin(time * 23) * 0.2 + (this.scare > 0 ? 1.5 : 0);
+    this.light.color.setRGB(1, 0.36 - hot * 0.26, 0.06);
   }
 }
 
