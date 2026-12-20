@@ -69,6 +69,7 @@ export class Game {
   private hints = new Set<string>(); private hintT = 0;
   private endShown = false; private hidingNow = false;
   private menuSim!: Sim;
+  private debugEl = new URLSearchParams(location.search).has('debug') ? document.getElementById('debug') : null;
   onEnd: (won: boolean) => void = () => {};
   endNotes = 0;
 
@@ -257,7 +258,9 @@ export class Game {
       const fx = fwdX(me.yaw), fz = fwdZ(me.yaw), rx = -fz, rz = fx;
       const vx = (fx * my + rx * mx) * speed * dt, vz = (fz * my + rz * mx) * speed * dt;
       const before = { x: me.x, z: me.z };
-      const p = this.physics.move(me.x, me.z, vx, vz);
+      let p = this.physics.move(me.x, me.z, vx, vz);
+      // if the collision library ever returns nonsense, fall back to the walkable-area check so the player can still move
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.z)) p = this.sim.navP.isWalkable(me.x + vx, me.z + vz) ? { x: me.x + vx, z: me.z + vz } : { x: me.x, z: me.z };
       // never leave the map through a glitch: only accept positions that are inside a room
       if (roomAt(this.map, p.x, p.z)) { me.x = p.x; me.z = p.z; }
       const moved = dist(before.x, before.z, me.x, me.z);
@@ -351,6 +354,7 @@ export class Game {
     this.audio.setListener(cam.position.x, cam.position.y, cam.position.z, fwdX(yaw), 0, fwdZ(yaw));
     this.audio.update(dt, { bobbyDist: s.phase === 'play' ? d : 99, bobby: bob || s.phase !== 'play' ? undefined : { x: bx, y: b.y, z: bz }, lit: this.sim.isLit(roomAt(this.map, cx, cz)), chase: b.st === 'chase', playing: !this.paused });
     this.ui.bodyClass('danger', !bob && b.st === 'chase' && d < 12);
+    if (this.debugEl) this.debugEl.textContent = `${ctl.debug()} | canMove:${canMove} paused:${this.paused} phase:${s.phase} me:${bob ? 'bobby' : self!.st} pos:${me.x.toFixed(1)},${me.z.toFixed(1)} fps:${Math.round((window as any).__fps || 0)} ${this.tier} audio:${this.audio.ctx?.state ?? 'none'} v8`;
   }
 
   private bobbyX() { return this.netBobby ? this.lerpB.x : this.sim.state.bobby.x; }

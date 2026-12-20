@@ -3,6 +3,14 @@
 
 export type Action = 'interact' | 'light' | 'swing' | 'throw' | 'pause';
 
+/** Run fn as soon as an element is pressed, by finger or mouse, exactly once per press. */
+export function press(el: HTMLElement, fn: () => void) {
+  let last = 0;
+  const go = (e: Event) => { e.preventDefault(); e.stopPropagation(); const now = performance.now(); if (now - last < 250) return; last = now; fn(); };
+  el.addEventListener('touchstart', go, { passive: false });
+  el.addEventListener('pointerdown', go);
+}
+
 export class Controls {
   moveX = 0; moveY = 0;          // strafe right / forward, each -1..1
   lookDX = 0; lookDY = 0;        // radians-ish, consumed by the game each frame
@@ -28,46 +36,66 @@ export class Controls {
     this.base = document.getElementById('joy-base')!; this.knob = document.getElementById('joy-knob')!;
     const left = document.getElementById('zone-left')!, right = document.getElementById('zone-right')!;
 
-    left.addEventListener('pointerdown', e => {
-      if (this.joyId >= 0) return;
-      this.joyId = e.pointerId; this.joyX = e.clientX; this.joyY = e.clientY;
-      left.setPointerCapture(e.pointerId);
-      this.base.style.display = 'block';
-      this.base.style.left = e.clientX + 'px'; this.base.style.top = e.clientY + 'px';
+    // ---- touch: handled with touch events, which every version of Safari on iPhone and iPad supports ----
+    const pad = document.getElementById('touch')!;
+    const hasTouch = 'ontouchstart' in window;
+    const joyStart = (id: number, x: number, y: number) => {
+      this.joyId = id; this.joyX = x; this.joyY = y;
+      this.base.style.display = 'block'; this.base.style.left = x + 'px'; this.base.style.top = y + 'px';
       this.knob.style.transform = 'translate(-50%,-50%)';
-    });
-    left.addEventListener('pointermove', e => {
-      if (e.pointerId !== this.joyId) return;
+    };
+    const joyMove = (x: number, y: number) => {
       const r = this.base.offsetWidth / 2 || 60;
-      let dx = (e.clientX - this.joyX) / r, dy = (e.clientY - this.joyY) / r;
+      let dx = (x - this.joyX) / r, dy = (y - this.joyY) / r;
       const m = Math.hypot(dx, dy);
       if (m > 1) { dx /= m; dy /= m; }
       this.moveX = Math.abs(dx) < 0.12 ? 0 : dx; this.moveY = Math.abs(dy) < 0.12 ? 0 : -dy;
       this.knob.style.transform = `translate(calc(-50% + ${dx * r}px), calc(-50% + ${dy * r}px))`;
-    });
-    const joyEnd = (e: PointerEvent) => {
-      if (e.pointerId !== this.joyId) return;
-      this.joyId = -1; this.moveX = this.moveY = 0; this.base.style.display = 'none';
     };
-    left.addEventListener('pointerup', joyEnd); left.addEventListener('pointercancel', joyEnd);
+    const joyEnd = () => { this.joyId = -1; this.moveX = this.moveY = 0; this.base.style.display = 'none'; };
+    const lookMove = (x: number, y: number, k: number) => {
+      this.lookDX += (x - this.lookX) * k * this.sens; this.lookDY += (y - this.lookY) * k * this.sens;
+      this.lookX = x; this.lookY = y;
+    };
+    if (hasTouch) {
+      pad.addEventListener('touchstart', e => {
+        if ((e.target as HTMLElement).closest('button')) return;       // buttons look after themselves
+        e.preventDefault();
+        if (!this.enabled) return;
+        for (const t of Array.from(e.changedTouches)) {
+          if (t.clientX < innerWidth * 0.45) { if (this.joyId < 0) joyStart(t.identifier, t.clientX, t.clientY); }
+          else if (this.lookId < 0) { this.lookId = t.identifier; this.lookX = t.clientX; this.lookY = t.clientY; }
+        }
+      }, { passive: false });
+      pad.addEventListener('touchmove', e => {
+        e.preventDefault();
+        for (const t of Array.from(e.changedTouches)) {
+          if (t.identifier === this.joyId) joyMove(t.clientX, t.clientY);
+          else if (t.identifier === this.lookId) lookMove(t.clientX, t.clientY, 0.0052);
+        }
+      }, { passive: false });
+      const end = (e: TouchEvent) => {
+        for (const t of Array.from(e.changedTouches)) {
+          if (t.identifier === this.joyId) joyEnd();
+          else if (t.identifier === this.lookId) this.lookId = -1;
+        }
+        // if the fingers are all gone, nothing can still be held
+        if (e.touches.length === 0) { if (this.joyId >= 0) joyEnd(); this.lookId = -1; }
+      };
+      pad.addEventListener('touchend', end); pad.addEventListener('touchcancel', end);
+    }
+    // a mouse or trackpad can drag the joystick too (and is the only input where touch events do not exist)
+    const MOUSE = -2;
+    left.addEventListener('pointerdown', e => { if ((hasTouch && e.pointerType === 'touch') || this.joyId >= 0 || !this.enabled) return; joyStart(MOUSE, e.clientX, e.clientY); try { left.setPointerCapture(e.pointerId); } catch { /* fine without */ } });
+    left.addEventListener('pointermove', e => { if (this.joyId === MOUSE && !(hasTouch && e.pointerType === 'touch')) joyMove(e.clientX, e.clientY); });
+    const mouseUp = (e: PointerEvent) => { if (this.joyId === MOUSE && !(hasTouch && e.pointerType === 'touch')) joyEnd(); };
+    left.addEventListener('pointerup', mouseUp); left.addEventListener('pointercancel', mouseUp);
+    void right;
 
-    right.addEventListener('pointerdown', e => {
-      if (!this.touch) return;
-      if (this.lookId >= 0) return;
-      this.lookId = e.pointerId; this.lookX = e.clientX; this.lookY = e.clientY; right.setPointerCapture(e.pointerId);
-    });
-    right.addEventListener('pointermove', e => {
-      if (e.pointerId !== this.lookId) return;
-      this.lookDX += (e.clientX - this.lookX) * 0.0052 * this.sens; this.lookDY += (e.clientY - this.lookY) * 0.0052 * this.sens;
-      this.lookX = e.clientX; this.lookY = e.clientY;
-    });
-    const lookEnd = (e: PointerEvent) => { if (e.pointerId === this.lookId) this.lookId = -1; };
-    right.addEventListener('pointerup', lookEnd); right.addEventListener('pointercancel', lookEnd);
-
-    // buttons
+    // buttons: a touch presses at once; a mouse click works too
     const btn = (id: string, fn: () => void) => {
       const el = document.getElementById(id); if (!el) return;
-      el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); if (this.enabled || id === 'btn-pause') fn(); });
+      press(el, () => { if (this.enabled || id === 'btn-pause') fn(); });
     };
     btn('btn-use', () => this.actions.push('interact'));
     btn('btn-light', () => this.actions.push('light'));
@@ -119,6 +147,9 @@ export class Controls {
       this.keySprint = ks;
     }
   }
+
+  /** One line describing what the controls are doing, for the diagnostic readout. */
+  debug() { return `touch:${this.touch} on:${this.enabled} joy:${this.joyId >= 0 || this.joyId === -2 ? 'held' : 'free'} move:${this.moveX.toFixed(2)},${this.moveY.toFixed(2)} look:${this.lookId >= 0 ? 'held' : 'free'}`; }
 
   takeActions(): Action[] { const a = this.actions; this.actions = []; return a; }
   takeLook(): [number, number] { const r: [number, number] = [this.lookDX, this.lookDY]; this.lookDX = this.lookDY = 0; return r; }

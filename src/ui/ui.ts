@@ -3,6 +3,8 @@
 export type Quality = 'auto' | 'low' | 'medium' | 'high';
 export interface Settings { volume: number; sens: number; size: number; quality: Quality; tutorialDone: boolean }
 
+import { press } from '../input/controls';
+
 const KEY = 'bobbys-school-settings-v1';
 export function loadSettings(): Settings {
   const d: Settings = { volume: 0.8, sens: 1, size: 1, quality: 'auto', tutorialDone: false };
@@ -44,7 +46,7 @@ export class UI {
     g.putImageData(img, 0, 0);
     $('fx-grain').style.backgroundImage = `url(${c.toDataURL()})`;
     if ((navigator as any).standalone || matchMedia('(display-mode: standalone)').matches || !/iPhone|iPad|iPod/.test(navigator.userAgent)) $('install-tip').classList.add('hidden');
-    document.querySelectorAll<HTMLElement>('[data-item]').forEach(el => el.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); this.onItem(el.dataset.item!); }));
+    document.querySelectorAll<HTMLElement>('[data-item]').forEach(el => press(el, () => this.onItem(el.dataset.item!)));
     // lives and fuses
     $('lives').innerHTML = '<i></i><i></i><i></i>'; $('fuses').innerHTML = '<i></i><i></i><i></i>';
   }
